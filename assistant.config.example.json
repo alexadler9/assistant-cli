@@ -1,0 +1,15 @@
+{
+  "targetProjectPath": "C:/path/to/your/target-project",
+  "ragIndexPath": ".assistant/rag-index",
+  "reportsPath": ".assistant/reports",
+  "llm": {
+    "provider": "ollama",
+    "model": "qwen2.5:3b",
+    "baseUrl": "http://localhost:11434/"
+  },
+  "embeddings": {
+    "provider": "ollama",
+    "model": "bge-m3",
+    "baseUrl": "http://localhost:11434/"
+  }
+}
