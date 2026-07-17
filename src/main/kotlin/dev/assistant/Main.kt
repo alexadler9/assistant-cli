@@ -7,6 +7,8 @@ import dev.assistant.application.ask.McpProjectToolExecutor
 import dev.assistant.application.ask.ProjectAssistantAnswerParser
 import dev.assistant.application.rag.FixedSizeChunker
 import dev.assistant.application.rag.RagSearcher
+import dev.assistant.application.review.ReviewCommandParser
+import dev.assistant.application.review.ReviewPullRequestUseCase
 import dev.assistant.application.status.StatusUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
@@ -74,6 +76,10 @@ fun main(args: Array<String>) {
         sourceLinkBuilder = sourceLinkBuilder,
     )
 
+    val reviewCommandParser = ReviewCommandParser()
+
+    val reviewPullRequestUseCase = ReviewPullRequestUseCase()
+
     if (args.isEmpty()) {
         InteractiveShell(
             config = config,
@@ -93,6 +99,16 @@ fun main(args: Array<String>) {
             println("MCP servers: ${config.mcp.servers.keys.joinToString()}")
             println("LLM: ${config.llm.provider} / ${config.llm.model}")
             println("Embeddings: ${config.embeddings.provider} / ${config.embeddings.model}")
+        }
+
+        "review-pr" -> {
+            val options = reviewCommandParser.parse(args.drop(1))
+            val result = reviewPullRequestUseCase.review(options)
+
+            println("PR review")
+            println("Pull request: #${result.pullRequestNumber}")
+            println("Mode: ${if (result.publish) "publish" else "dry-run"}")
+            println(result.message)
         }
 
         else -> {
@@ -126,9 +142,11 @@ private fun printHelp() {
         Assistant CLI
         
         Запуск:
-          assistant-cli                  Открыть интерактивный режим
-          assistant-cli config           Показать загруженный конфиг
-          assistant-cli --config <path>  Использовать другой config-файл
+          assistant-cli                                         Открыть интерактивный режим
+          assistant-cli config                                  Показать загруженный конфиг
+          assistant-cli --config <path>                         Использовать другой config-файл
+          assistant-cli review-pr --number <number> --dry-run   Проанализировать PR без публикации ревью
+          assistant-cli review-pr --number <number> --publish   Проанализировать PR и опубликовать ревью
 
         Интерактивные команды:
           /ask <вопрос>     Задать вопрос о целевом проекте
