@@ -110,6 +110,7 @@ fun main(args: Array<String>) {
     )
     val supportAnswerIssueUseCase = SupportAnswerIssueUseCase(
         issueGateway = supportIssueGateway,
+        ragSearcher = ragSearcher,
     )
 
     if (args.isEmpty()) {
@@ -230,6 +231,15 @@ fun main(args: Array<String>) {
                 println()
                 println("Last comment by ${lastComment.author ?: "unknown"}:")
                 println(lastComment.body.trim().ifBlank { "<empty>" })
+            }
+
+            println()
+            println("RAG context: ${result.ragContext.size}")
+
+            result.ragContext.forEachIndexed { index, source ->
+                println()
+                println("${index + 1}. ${source.path}:${source.startLine ?: "?"}-${source.endLine ?: "?"}")
+                println(source.preview.trim().ifBlank { "<empty>" })
             }
 
             println()

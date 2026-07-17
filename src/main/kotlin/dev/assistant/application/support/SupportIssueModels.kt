@@ -24,6 +24,14 @@ data class SupportIssueComment(
     val createdAt: String?,
 )
 
+data class SupportRagContextSource(
+    val path: String,
+    val chunkId: String,
+    val startLine: Int?,
+    val endLine: Int?,
+    val preview: String,
+)
+
 interface SupportIssueGateway {
     fun load(issueNumber: Int): SupportIssueContext
 }
