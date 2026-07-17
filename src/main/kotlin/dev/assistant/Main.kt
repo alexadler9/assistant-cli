@@ -13,6 +13,7 @@ import dev.assistant.application.status.StatusUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
 import dev.assistant.infrastructure.embedding.OllamaEmbeddingGateway
+import dev.assistant.infrastructure.github.McpPullRequestGateway
 import dev.assistant.infrastructure.llm.DeepSeekChatGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
 import dev.assistant.infrastructure.storage.FileRagIndexReader
@@ -77,8 +78,14 @@ fun main(args: Array<String>) {
     )
 
     val reviewCommandParser = ReviewCommandParser()
+    val pullRequestGateway = McpPullRequestGateway(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+    )
 
-    val reviewPullRequestUseCase = ReviewPullRequestUseCase()
+    val reviewPullRequestUseCase = ReviewPullRequestUseCase(
+        pullRequestGateway = pullRequestGateway,
+    )
 
     if (args.isEmpty()) {
         InteractiveShell(
@@ -106,8 +113,36 @@ fun main(args: Array<String>) {
             val result = reviewPullRequestUseCase.review(options)
 
             println("PR review")
-            println("Pull request: #${result.pullRequestNumber}")
+            println("Pull request: #${result.pullRequestNumber} ${result.title}")
+            println("State: ${result.state}")
+            println("URL: ${result.url ?: "unknown"}")
+            println("Author: ${result.author ?: "unknown"}")
+            println("Branches: ${result.baseRef ?: "unknown"} <- ${result.headRef ?: "unknown"}")
+            println("Changed files: ${result.changedFilesCount}")
+            println("Additions: ${result.additions ?: "unknown"}")
+            println("Deletions: ${result.deletions ?: "unknown"}")
+            println("Diff chars: ${result.diffChars}")
             println("Mode: ${if (result.publish) "publish" else "dry-run"}")
+
+            println()
+            println("Files:")
+
+            if (result.files.isEmpty()) {
+                println("- none")
+            } else {
+                result.files.take(30).forEach { file ->
+                    val status = file.status ?: "unknown"
+                    val additions = file.additions ?: 0
+                    val deletions = file.deletions ?: 0
+                    println("- ${file.path} [$status, +$additions/-$deletions]")
+                }
+
+                if (result.files.size > 30) {
+                    println("- ...and ${result.files.size - 30} more")
+                }
+            }
+
+            println()
             println(result.message)
         }
 
