@@ -1,7 +1,10 @@
 package dev.assistant
 
 import dev.assistant.application.status.StatusUseCase
+import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
+import dev.assistant.infrastructure.mcp.McpClientFactory
+import dev.assistant.infrastructure.storage.FileRepositorySnapshotStorage
 import dev.assistant.presentation.cli.InteractiveShell
 import java.nio.file.Path
 
@@ -16,10 +19,19 @@ fun main(args: Array<String>) {
 
     val statusUseCase = StatusUseCase(config)
 
+    val mcpClientFactory = McpClientFactory()
+    val snapshotStorage = FileRepositorySnapshotStorage(config)
+    val syncUseCase = SyncUseCase(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+        snapshotStorage = snapshotStorage,
+    )
+
     if (args.isEmpty()) {
         InteractiveShell(
             config = config,
             statusUseCase = statusUseCase,
+            syncUseCase = syncUseCase,
         ).start()
         return
     }

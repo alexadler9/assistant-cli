@@ -1,11 +1,13 @@
 package dev.assistant.presentation.cli
 
 import dev.assistant.application.status.StatusUseCase
+import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AppConfig
 
 class InteractiveShell(
     private val config: AppConfig,
     private val statusUseCase: StatusUseCase,
+    private val syncUseCase: SyncUseCase,
 ) {
 
     fun start() {
@@ -45,6 +47,10 @@ class InteractiveShell(
                     printStatus()
                 }
 
+                input == "/sync" -> {
+                    syncRepository()
+                }
+
                 input.startsWith("/ask ") -> {
                     val question = input.removePrefix("/ask ").trim()
                     handleAsk(question)
@@ -65,6 +71,7 @@ class InteractiveShell(
               /config           Показать загруженную конфигурацию
               /status           Проверить конфиг, токены, storage и MCP-настройки
               /commands         Показать список команд
+              /sync             Синхронизировать репозиторий и сохранить snapshot
               /exit             Завершить работу
             """.trimIndent()
         )
@@ -125,5 +132,25 @@ class InteractiveShell(
 
         println("Developer assistant is not connected yet")
         println("Question: $question")
+    }
+
+    private fun syncRepository() {
+        println("Sync started...")
+
+        runCatching {
+            syncUseCase.sync()
+        }.onSuccess { report ->
+            println("Sync completed")
+            println("Repository: ${report.repository}")
+            println("Ref: ${report.ref}")
+            println("Commit SHA: ${report.commitSha ?: "unknown"}")
+            println("Remote files: ${report.totalRemoteFiles}")
+            println("Matched files: ${report.matchedFiles}")
+            println("Saved documents: ${report.savedDocuments}")
+            println("Skipped files: ${report.skippedFiles}")
+            println("Storage: ${report.storagePath}")
+        }.onFailure { error ->
+            println("Sync failed: ${error.message}")
+        }
     }
 }
