@@ -1,11 +1,52 @@
 {
-  "targetProjectPath": "C:/path/to/your/target-project",
-  "ragIndexPath": ".assistant/rag-index",
-  "reportsPath": ".assistant/reports",
+  "repository": {
+    "provider": "github",
+    "owner": "YOUR_GITHUB_USERNAME_OR_ORG",
+    "name": "YOUR_REPOSITORY_NAME",
+    "ref": "main",
+    "include": [
+      "README.md",
+      "docs/**/*.md",
+      "docs/**/*.json",
+      "docs/**/*.yaml",
+      "docs/**/*.yml",
+      "openapi/**/*.yaml",
+      "openapi/**/*.yml"
+    ],
+    "exclude": [
+      ".git/**",
+      ".github/**",
+      ".gradle/**",
+      ".idea/**",
+      "build/**",
+      "out/**"
+    ]
+  },
+  "mcp": {
+    "servers": {
+      "github": {
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+          "C:/dev/github-mcp-server/src/server.mjs"
+        ],
+        "env": {
+          "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"
+        }
+      }
+    }
+  },
+  "storage": {
+    "path": ".assistant/storage"
+  },
+  "sync": {
+    "mode": "snapshot-and-index"
+  },
   "llm": {
-    "provider": "ollama",
-    "model": "qwen2.5:3b",
-    "baseUrl": "http://localhost:11434/"
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "baseUrl": "https://api.deepseek.com/",
+    "apiKeyEnv": "DEEPSEEK_API_KEY"
   },
   "embeddings": {
     "provider": "ollama",

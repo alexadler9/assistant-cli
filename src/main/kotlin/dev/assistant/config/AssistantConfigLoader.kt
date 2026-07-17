@@ -24,8 +24,8 @@ class AssistantConfigLoader(
                 """
                 Config file not found: $absoluteConfigPath
                 
-                Create assistant.config.json in project root.
-                You can copy assistant.config.example.json and update targetProjectPath.
+                Create assistant.config.json in assistant-cli project root.
+                You can copy assistant.config.example.json and update repository/MCP settings.
                 """.trimIndent()
             )
         }
@@ -34,22 +34,77 @@ class AssistantConfigLoader(
             absoluteConfigPath.readText(Charsets.UTF_8),
         )
 
-        val baseDir = absoluteConfigPath.parent ?: Path.of(".").absolute()
+        val baseDir = absoluteConfigPath.parent
+            ?: Path.of(".").absolute().normalize()
 
-        val targetProjectPath = resolvePath(baseDir, configFile.targetProjectPath)
+        val storagePath = resolvePath(
+            baseDir = baseDir,
+            rawPath = configFile.storage.path,
+        )
 
-        if (!Files.isDirectory(targetProjectPath)) {
-            error("Target project path does not exist or is not a directory: $targetProjectPath")
-        }
+        Files.createDirectories(storagePath)
+
+        validate(configFile)
 
         return AppConfig(
             configPath = absoluteConfigPath,
-            targetProjectPath = targetProjectPath,
-            ragIndexPath = resolvePath(baseDir, configFile.ragIndexPath),
-            reportsPath = resolvePath(baseDir, configFile.reportsPath),
+            repository = configFile.repository,
+            mcp = configFile.mcp,
+            storagePath = storagePath,
+            sync = configFile.sync,
             llm = configFile.llm,
             embeddings = configFile.embeddings,
         )
+    }
+
+    private fun validate(configFile: AssistantConfigFile) {
+        require(configFile.repository.provider.isNotBlank()) {
+            "repository.provider is blank"
+        }
+
+        require(configFile.repository.owner.isNotBlank()) {
+            "repository.owner is blank"
+        }
+
+        require(configFile.repository.name.isNotBlank()) {
+            "repository.name is blank"
+        }
+
+        require(configFile.repository.ref.isNotBlank()) {
+            "repository.ref is blank"
+        }
+
+        require(configFile.mcp.servers.containsKey("github")) {
+            "MCP server 'github' is not configured"
+        }
+
+        require(configFile.llm.provider.isNotBlank()) {
+            "llm.provider is blank"
+        }
+
+        require(configFile.llm.model.isNotBlank()) {
+            "llm.model is blank"
+        }
+
+        require(configFile.llm.baseUrl.isNotBlank()) {
+            "llm.baseUrl is blank"
+        }
+
+        require(configFile.llm.apiKeyEnv.isNotBlank()) {
+            "llm.apiKeyEnv is blank"
+        }
+
+        require(configFile.embeddings.provider.isNotBlank()) {
+            "embeddings.provider is blank"
+        }
+
+        require(configFile.embeddings.model.isNotBlank()) {
+            "embeddings.model is blank"
+        }
+
+        require(configFile.embeddings.baseUrl.isNotBlank()) {
+            "embeddings.baseUrl is blank"
+        }
     }
 
     private fun resolvePath(

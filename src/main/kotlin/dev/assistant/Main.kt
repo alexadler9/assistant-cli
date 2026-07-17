@@ -1,5 +1,6 @@
 package dev.assistant
 
+import dev.assistant.application.status.StatusUseCase
 import dev.assistant.config.AssistantConfigLoader
 import dev.assistant.presentation.cli.InteractiveShell
 import java.nio.file.Path
@@ -13,17 +14,25 @@ fun main(args: Array<String>) {
     val configPath = resolveConfigPath(args)
     val config = AssistantConfigLoader().load(configPath)
 
+    val statusUseCase = StatusUseCase(config)
+
     if (args.isEmpty()) {
-        InteractiveShell(config).start()
+        InteractiveShell(
+            config = config,
+            statusUseCase = statusUseCase,
+        ).start()
         return
     }
 
     when (val command = args.first()) {
         "config" -> {
             println("Config: ${config.configPath}")
-            println("Target project: ${config.targetProjectPath}")
-            println("RAG index: ${config.ragIndexPath}")
-            println("Reports: ${config.reportsPath}")
+            println("Repository: ${config.repository.provider}:${config.repository.owner}/${config.repository.name}")
+            println("Ref: ${config.repository.ref}")
+            println("Storage: ${config.storagePath}")
+            println("MCP servers: ${config.mcp.servers.keys.joinToString()}")
+            println("LLM: ${config.llm.provider} / ${config.llm.model}")
+            println("Embeddings: ${config.embeddings.provider} / ${config.embeddings.model}")
         }
 
         else -> {
