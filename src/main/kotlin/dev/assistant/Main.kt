@@ -20,6 +20,7 @@ import dev.assistant.config.AssistantConfigLoader
 import dev.assistant.infrastructure.embedding.OllamaEmbeddingGateway
 import dev.assistant.infrastructure.github.McpPullRequestGateway
 import dev.assistant.infrastructure.github.McpPullRequestReviewPublisher
+import dev.assistant.infrastructure.github.McpSupportIssueAnswerPublisher
 import dev.assistant.infrastructure.github.McpSupportIssueGateway
 import dev.assistant.infrastructure.llm.DeepSeekChatGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
@@ -112,10 +113,15 @@ fun main(args: Array<String>) {
     val supportAnswerGenerator = LlmSupportAnswerGenerator(
         chatGateway = chatGateway,
     )
+    val supportIssueAnswerPublisher = McpSupportIssueAnswerPublisher(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+    )
     val supportAnswerIssueUseCase = SupportAnswerIssueUseCase(
         issueGateway = supportIssueGateway,
         ragSearcher = ragSearcher,
         answerGenerator = supportAnswerGenerator,
+        answerPublisher = supportIssueAnswerPublisher,
     )
 
     if (args.isEmpty()) {
@@ -239,17 +245,16 @@ fun main(args: Array<String>) {
             }
 
             println()
-            println("RAG context: ${result.ragContext.size}")
-
-            result.ragContext.forEachIndexed { index, source ->
-                println()
-                println("${index + 1}. ${source.path}:${source.startLine ?: "?"}-${source.endLine ?: "?"}")
-                println(source.preview.trim().ifBlank { "<empty>" })
-            }
-
-            println()
             println("Generated answer:")
             println(result.answerMarkdown)
+
+            println()
+            if (result.published) {
+                println("Published: yes")
+                println("Comment URL: ${result.commentUrl ?: "unknown"}")
+            } else {
+                println("Published: no")
+            }
 
             println()
             println(result.message)
@@ -292,8 +297,9 @@ private fun printHelp() {
           assistant-cli index-repository                        Построить snapshot репозитория и RAG index
           assistant-cli review-pr --number <number> --dry-run   Проанализировать PR без публикации ревью
           assistant-cli review-pr --number <number> --publish   Проанализировать PR и опубликовать ревью
-          assistant-cli support-answer-issue --number <number> --dry-run     Загрузить support issue context
-
+          assistant-cli support-answer-issue --number <number> --dry-run     Сгенерировать ответ поддержки без публикации
+          assistant-cli support-answer-issue --number <number> --publish     Сгенерировать и опубликовать ответ в GitHub Issue
+          
         Интерактивные команды:
           /ask <вопрос>     Задать вопрос о целевом проекте
           /config           Показать загруженную конфигурацию

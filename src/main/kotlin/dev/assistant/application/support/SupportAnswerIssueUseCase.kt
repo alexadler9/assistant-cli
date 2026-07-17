@@ -8,6 +8,10 @@ data class SupportAnswerIssueResult(
     val ragContext: List<SupportRagContextSource>,
     val generatedAnswer: GeneratedSupportAnswer,
     val answerMarkdown: String,
+    val publish: Boolean,
+    val dryRun: Boolean,
+    val published: Boolean,
+    val commentUrl: String?,
     val message: String,
 )
 
@@ -15,6 +19,7 @@ class SupportAnswerIssueUseCase(
     private val issueGateway: SupportIssueGateway,
     private val ragSearcher: RagSearcher,
     private val answerGenerator: SupportAnswerGenerator,
+    private val answerPublisher: SupportIssueAnswerPublisher,
     private val contextQueryBuilder: SupportContextQueryBuilder = SupportContextQueryBuilder(),
 ) {
 
@@ -48,13 +53,32 @@ class SupportAnswerIssueUseCase(
             ragContext = ragContext,
         )
 
+        val answerMarkdown = generatedAnswer.toMarkdown()
+
+        val publishResult = if (options.publish) {
+            answerPublisher.publish(
+                issueNumber = context.issue.number,
+                body = answerMarkdown,
+            )
+        } else {
+            null
+        }
+
         return SupportAnswerIssueResult(
             issue = context.issue,
             comments = context.comments,
             ragContext = ragContext,
             generatedAnswer = generatedAnswer,
-            answerMarkdown = generatedAnswer.toMarkdown(),
-            message = "Support answer generated",
+            answerMarkdown = answerMarkdown,
+            publish = options.publish,
+            dryRun = options.dryRun,
+            published = publishResult != null,
+            commentUrl = publishResult?.commentUrl,
+            message = if (publishResult != null) {
+                "Support answer generated and published"
+            } else {
+                "Support answer generated"
+            },
         )
     }
 }
