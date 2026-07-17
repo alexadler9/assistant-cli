@@ -5,6 +5,7 @@ import dev.assistant.application.rag.RagSearcher
 class ReviewPullRequestUseCase(
     private val pullRequestGateway: PullRequestGateway,
     private val ragSearcher: RagSearcher,
+    private val reviewGenerator: PullRequestReviewGenerator,
     private val contextQueryBuilder: ReviewContextQueryBuilder = ReviewContextQueryBuilder(),
 ) {
 
@@ -12,6 +13,7 @@ class ReviewPullRequestUseCase(
         val input = pullRequestGateway.load(options.pullRequestNumber)
 
         val contextQuery = contextQueryBuilder.build(input)
+
         val ragContext = ragSearcher.search(contextQuery)
             .take(MAX_RAG_CONTEXT_CHUNKS)
             .map { result ->
@@ -27,6 +29,11 @@ class ReviewPullRequestUseCase(
                 )
             }
 
+        val review = reviewGenerator.generate(
+            input = input,
+            ragContext = ragContext,
+        )
+
         return ReviewPullRequestResult(
             pullRequestNumber = input.pullRequest.number,
             title = input.pullRequest.title,
@@ -41,9 +48,11 @@ class ReviewPullRequestUseCase(
             diffChars = input.diff.length,
             files = input.changedFiles,
             ragContext = ragContext,
+            review = review,
+            reviewMarkdown = review.toMarkdown(),
             publish = options.publish,
             dryRun = options.dryRun,
-            message = "PR data loaded through MCP. RAG context loaded. Review generation is not connected yet",
+            message = "PR data loaded through MCP. RAG context loaded. Review generated",
         )
     }
 
@@ -67,6 +76,8 @@ data class ReviewPullRequestResult(
     val diffChars: Int,
     val files: List<PullRequestChangedFile>,
     val ragContext: List<ReviewRagContextSource>,
+    val review: GeneratedPullRequestReview,
+    val reviewMarkdown: String,
     val publish: Boolean,
     val dryRun: Boolean,
     val message: String,

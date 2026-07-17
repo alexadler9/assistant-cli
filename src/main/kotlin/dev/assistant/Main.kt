@@ -7,6 +7,8 @@ import dev.assistant.application.ask.McpProjectToolExecutor
 import dev.assistant.application.ask.ProjectAssistantAnswerParser
 import dev.assistant.application.rag.FixedSizeChunker
 import dev.assistant.application.rag.RagSearcher
+import dev.assistant.application.review.LlmPullRequestReviewGenerator
+import dev.assistant.application.review.PullRequestReviewAnswerParser
 import dev.assistant.application.review.ReviewCommandParser
 import dev.assistant.application.review.ReviewPullRequestUseCase
 import dev.assistant.application.status.StatusUseCase
@@ -82,10 +84,14 @@ fun main(args: Array<String>) {
         config = config,
         mcpClientFactory = mcpClientFactory,
     )
-
+    val reviewGenerator = LlmPullRequestReviewGenerator(
+        chatGateway = chatGateway,
+        parser = PullRequestReviewAnswerParser(),
+    )
     val reviewPullRequestUseCase = ReviewPullRequestUseCase(
         pullRequestGateway = pullRequestGateway,
         ragSearcher = ragSearcher,
+        reviewGenerator = reviewGenerator,
     )
 
     if (args.isEmpty()) {
@@ -160,6 +166,9 @@ fun main(args: Array<String>) {
                     println("- ${source.path}$lines score=${"%.4f".format(source.score)}")
                 }
             }
+
+            println()
+            println(result.reviewMarkdown)
 
             println()
             println(result.message)
