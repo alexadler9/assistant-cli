@@ -121,6 +121,24 @@ fun main(args: Array<String>) {
             println("Embeddings: ${config.embeddings.provider} / ${config.embeddings.model}")
         }
 
+        "index-repository", "sync" -> {
+            val report = syncUseCase.sync()
+
+            println("Index completed")
+            println("Repository: ${report.repository}")
+            println("Ref: ${report.ref}")
+            println("Commit SHA: ${report.commitSha ?: "unknown"}")
+            println("Remote files: ${report.totalRemoteFiles}")
+            println("Matched files: ${report.matchedFiles}")
+            println("Saved documents: ${report.savedDocuments}")
+            println("Skipped files: ${report.skippedFiles}")
+            println("Storage: ${report.storagePath}")
+            println("Chunks: ${report.chunks}")
+            println("Indexed chunks: ${report.indexedChunks}")
+            println("Chunks file: ${report.chunksPath}")
+            println("RAG index: ${report.indexPath}")
+        }
+
         "review-pr" -> {
             val options = reviewCommandParser.parse(args.drop(1))
             val result = reviewPullRequestUseCase.review(options)
@@ -214,6 +232,7 @@ private fun printHelp() {
           assistant-cli                                         Открыть интерактивный режим
           assistant-cli config                                  Показать загруженный конфиг
           assistant-cli --config <path>                         Использовать другой config-файл
+          assistant-cli index-repository                        Построить snapshot репозитория и RAG index
           assistant-cli review-pr --number <number> --dry-run   Проанализировать PR без публикации ревью
           assistant-cli review-pr --number <number> --publish   Проанализировать PR и опубликовать ревью
 
