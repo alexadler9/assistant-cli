@@ -16,6 +16,7 @@ import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
 import dev.assistant.infrastructure.embedding.OllamaEmbeddingGateway
 import dev.assistant.infrastructure.github.McpPullRequestGateway
+import dev.assistant.infrastructure.github.McpPullRequestReviewPublisher
 import dev.assistant.infrastructure.llm.DeepSeekChatGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
 import dev.assistant.infrastructure.storage.FileRagIndexReader
@@ -88,10 +89,15 @@ fun main(args: Array<String>) {
         chatGateway = chatGateway,
         parser = PullRequestReviewAnswerParser(),
     )
+    val reviewPublisher = McpPullRequestReviewPublisher(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+    )
     val reviewPullRequestUseCase = ReviewPullRequestUseCase(
         pullRequestGateway = pullRequestGateway,
         ragSearcher = ragSearcher,
         reviewGenerator = reviewGenerator,
+        reviewPublisher = reviewPublisher,
     )
 
     if (args.isEmpty()) {

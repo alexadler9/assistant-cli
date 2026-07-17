@@ -6,6 +6,7 @@ class ReviewPullRequestUseCase(
     private val pullRequestGateway: PullRequestGateway,
     private val ragSearcher: RagSearcher,
     private val reviewGenerator: PullRequestReviewGenerator,
+    private val reviewPublisher: PullRequestReviewPublisher,
     private val contextQueryBuilder: ReviewContextQueryBuilder = ReviewContextQueryBuilder(),
 ) {
 
@@ -34,6 +35,15 @@ class ReviewPullRequestUseCase(
             ragContext = ragContext,
         )
 
+        val publishResult = if (options.publish) {
+            reviewPublisher.publish(
+                pullRequestNumber = input.pullRequest.number,
+                body = review.toMarkdown(),
+            )
+        } else {
+            null
+        }
+
         return ReviewPullRequestResult(
             pullRequestNumber = input.pullRequest.number,
             title = input.pullRequest.title,
@@ -52,7 +62,13 @@ class ReviewPullRequestUseCase(
             reviewMarkdown = review.toMarkdown(),
             publish = options.publish,
             dryRun = options.dryRun,
-            message = "PR data loaded through MCP. RAG context loaded. Review generated",
+            published = publishResult != null,
+            commentUrl = publishResult?.commentUrl,
+            message = if (publishResult != null) {
+                "PR data loaded through MCP. RAG context loaded. Review generated and published"
+            } else {
+                "PR data loaded through MCP. RAG context loaded. Review generated"
+            },
         )
     }
 
@@ -80,5 +96,7 @@ data class ReviewPullRequestResult(
     val reviewMarkdown: String,
     val publish: Boolean,
     val dryRun: Boolean,
+    val published: Boolean,
+    val commentUrl: String?,
     val message: String,
 )
