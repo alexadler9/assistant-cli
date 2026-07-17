@@ -85,6 +85,7 @@ fun main(args: Array<String>) {
 
     val reviewPullRequestUseCase = ReviewPullRequestUseCase(
         pullRequestGateway = pullRequestGateway,
+        ragSearcher = ragSearcher,
     )
 
     if (args.isEmpty()) {
@@ -139,6 +140,24 @@ fun main(args: Array<String>) {
 
                 if (result.files.size > 30) {
                     println("- ...and ${result.files.size - 30} more")
+                }
+            }
+
+            println()
+            println("RAG context:")
+            println("Chunks: ${result.ragContext.size}")
+
+            if (result.ragContext.isEmpty()) {
+                println("- none")
+            } else {
+                result.ragContext.forEach { source ->
+                    val lines = if (source.startLine != null && source.endLine != null) {
+                        ":${source.startLine}-${source.endLine}"
+                    } else {
+                        ""
+                    }
+
+                    println("- ${source.path}$lines score=${"%.4f".format(source.score)}")
                 }
             }
 

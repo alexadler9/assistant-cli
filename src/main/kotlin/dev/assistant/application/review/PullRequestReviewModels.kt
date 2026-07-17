@@ -28,6 +28,15 @@ data class PullRequestChangedFile(
     val patch: String?,
 )
 
+data class ReviewRagContextSource(
+    val path: String,
+    val chunkId: String,
+    val startLine: Int?,
+    val endLine: Int?,
+    val score: Double,
+    val preview: String,
+)
+
 interface PullRequestGateway {
     fun load(number: Int): PullRequestReviewInput
 }
