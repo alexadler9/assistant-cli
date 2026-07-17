@@ -1,13 +1,18 @@
 package dev.assistant.presentation.cli
 
+import dev.assistant.application.ask.AskProjectUseCase
+import dev.assistant.application.ask.ProjectAssistantSource
 import dev.assistant.application.status.StatusUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AppConfig
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 class InteractiveShell(
     private val config: AppConfig,
     private val statusUseCase: StatusUseCase,
     private val syncUseCase: SyncUseCase,
+    private val askProjectUseCase: AskProjectUseCase,
 ) {
 
     fun start() {
@@ -71,7 +76,7 @@ class InteractiveShell(
               /config           Показать загруженную конфигурацию
               /status           Проверить конфиг, токены, storage и MCP-настройки
               /commands         Показать список команд
-              /sync             Синхронизировать репозиторий и сохранить snapshot
+              /sync             Синхронизировать репозиторий и сохранить snapshot/index
               /exit             Завершить работу
             """.trimIndent()
         )
@@ -120,18 +125,33 @@ class InteractiveShell(
         }
     }
 
-    private fun presentMissing(value: Boolean): String {
-        return if (value) "present" else "missing"
-    }
-
     private fun handleAsk(question: String) {
         if (question.isBlank()) {
             println("Question is empty")
             return
         }
 
-        println("Developer assistant is not connected yet")
-        println("Question: $question")
+        runCatching {
+            runWithProgressMessage("Агент думает") {
+                askProjectUseCase.ask(question)
+            }
+        }.onSuccess { result ->
+            println("Ответ:")
+            println(result.answer)
+
+            println()
+            println("Источники:")
+
+            if (result.sources.isEmpty()) {
+                println("- none")
+            } else {
+                result.sources.forEach { source ->
+                    println("- ${formatSource(source)}")
+                }
+            }
+        }.onFailure { error ->
+            println("Ask failed: ${error.message}")
+        }
     }
 
     private fun syncRepository() {
@@ -149,8 +169,86 @@ class InteractiveShell(
             println("Saved documents: ${report.savedDocuments}")
             println("Skipped files: ${report.skippedFiles}")
             println("Storage: ${report.storagePath}")
+            println("Chunks: ${report.chunks}")
+            println("Indexed chunks: ${report.indexedChunks}")
+            println("Chunks file: ${report.chunksPath}")
+            println("RAG index: ${report.indexPath}")
         }.onFailure { error ->
             println("Sync failed: ${error.message}")
         }
+    }
+
+    private fun presentMissing(value: Boolean): String {
+        return if (value) "present" else "missing"
+    }
+
+    private fun formatSource(source: ProjectAssistantSource): String {
+        val title = source.title ?: fallbackSourceTitle(source)
+
+        return if (source.url != null) {
+            "$title\n  ${source.url}"
+        } else {
+            title
+        }
+    }
+
+    private fun fallbackSourceTitle(source: ProjectAssistantSource): String {
+        if (source.type == "mcp") {
+            val tool = source.tool ?: "mcp"
+            return "MCP $tool: ${source.path}"
+        }
+
+        if (source.startLine != null && source.endLine != null) {
+            return "${source.path}:${source.startLine}-${source.endLine}"
+        }
+
+        return source.path
+    }
+
+    private fun <T> runWithProgressMessage(
+        message: String,
+        block: () -> T,
+    ): T {
+        val running = AtomicBoolean(true)
+
+        val progressThread = thread(
+            name = "cli-progress",
+            isDaemon = true,
+        ) {
+            var dots = 0
+
+            while (running.get()) {
+                val dotsText = ".".repeat(dots)
+                val padding = " ".repeat(3 - dots)
+
+                print("\r$message$dotsText$padding")
+                System.out.flush()
+
+                Thread.sleep(PROGRESS_FRAME_DELAY_MS)
+
+                dots = (dots + 1) % 4
+            }
+        }
+
+        return try {
+            block()
+        } finally {
+            running.set(false)
+            progressThread.join(PROGRESS_THREAD_JOIN_TIMEOUT_MS)
+            clearCurrentConsoleLine()
+        }
+    }
+
+    private fun clearCurrentConsoleLine() {
+        print("\r")
+        print(" ".repeat(CONSOLE_LINE_CLEAR_WIDTH))
+        print("\r")
+        System.out.flush()
+    }
+
+    private companion object {
+        const val PROGRESS_FRAME_DELAY_MS = 350L
+        const val PROGRESS_THREAD_JOIN_TIMEOUT_MS = 1_000L
+        const val CONSOLE_LINE_CLEAR_WIDTH = 140
     }
 }

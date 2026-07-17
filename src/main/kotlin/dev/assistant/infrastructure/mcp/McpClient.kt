@@ -17,4 +17,5 @@ interface McpClient : AutoCloseable {
 data class McpTool(
     val name: String,
     val description: String?,
+    val inputSchema: JsonObject?,
 )

@@ -61,9 +61,13 @@ class StdioMcpClient(
             name = "mcp-$serverName-stderr",
             isDaemon = true,
         ) {
+            val debugMcpLogs = System.getenv("ASSISTANT_DEBUG_MCP") == "true"
+
             startedProcess.errorStream.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
                 lines.forEach { line ->
-                    System.err.println("[mcp/$serverName] $line")
+                    if (debugMcpLogs) {
+                        System.err.println("[mcp/$serverName] $line")
+                    }
                 }
             }
         }
@@ -85,6 +89,7 @@ class StdioMcpClient(
                 McpTool(
                     name = tool["name"]?.jsonPrimitive?.content ?: "unknown",
                     description = tool["description"]?.jsonPrimitive?.contentOrNull,
+                    inputSchema = tool["inputSchema"] as? JsonObject,
                 )
             }
             .orEmpty()

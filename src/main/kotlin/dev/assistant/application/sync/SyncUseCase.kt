@@ -1,21 +1,18 @@
 package dev.assistant.application.sync
 
+import dev.assistant.application.rag.DocumentChunker
 import dev.assistant.config.AppConfig
+import dev.assistant.domain.rag.IndexedChunk
+import dev.assistant.domain.rag.RagIndex
 import dev.assistant.domain.repository.RepositoryDocument
 import dev.assistant.domain.repository.RepositorySnapshot
 import dev.assistant.domain.repository.RepositorySnapshotFile
 import dev.assistant.domain.repository.SkippedRepositoryFile
+import dev.assistant.infrastructure.embedding.EmbeddingGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
+import dev.assistant.infrastructure.storage.FileRagIndexStorage
 import dev.assistant.infrastructure.storage.FileRepositorySnapshotStorage
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.*
 import java.nio.file.Path
 import java.time.Instant
 
@@ -23,6 +20,9 @@ class SyncUseCase(
     private val config: AppConfig,
     private val mcpClientFactory: McpClientFactory,
     private val snapshotStorage: FileRepositorySnapshotStorage,
+    private val chunker: DocumentChunker,
+    private val embeddingGateway: EmbeddingGateway,
+    private val ragIndexStorage: FileRagIndexStorage,
 ) {
 
     fun sync(): SyncReport {
@@ -156,6 +156,32 @@ class SyncUseCase(
                 documents = documents,
             )
 
+            val chunks = chunker.chunk(documents)
+            val embeddings = embeddingGateway.embed(chunks.map { it.text })
+
+            val indexedChunks = chunks.zip(embeddings).map { (chunk, embedding) ->
+                IndexedChunk(
+                    chunk = chunk,
+                    embedding = embedding,
+                )
+            }
+
+            val ragIndex = RagIndex(
+                repository = "${config.repository.owner}/${config.repository.name}",
+                ref = config.repository.ref,
+                commitSha = snapshot.commitSha,
+                createdAt = Instant.now().toString(),
+                embeddingProvider = config.embeddings.provider,
+                embeddingModel = config.embeddings.model,
+                chunks = indexedChunks,
+            )
+
+            val ragIndexSaveResult = ragIndexStorage.save(
+                snapshotRoot = storagePath,
+                chunks = chunks,
+                index = ragIndex,
+            )
+
             return SyncReport(
                 repository = "${config.repository.owner}/${config.repository.name}",
                 ref = config.repository.ref,
@@ -164,7 +190,11 @@ class SyncUseCase(
                 matchedFiles = matchedFiles.size,
                 savedDocuments = documents.size,
                 skippedFiles = skipped.size,
+                chunks = chunks.size,
+                indexedChunks = indexedChunks.size,
                 storagePath = storagePath,
+                chunksPath = ragIndexSaveResult.chunksPath,
+                indexPath = ragIndexSaveResult.indexPath,
             )
         }
     }
@@ -194,5 +224,9 @@ data class SyncReport(
     val matchedFiles: Int,
     val savedDocuments: Int,
     val skippedFiles: Int,
+    val chunks: Int,
+    val indexedChunks: Int,
     val storagePath: Path,
+    val chunksPath: Path,
+    val indexPath: Path,
 )

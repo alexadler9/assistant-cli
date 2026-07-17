@@ -1,9 +1,20 @@
 package dev.assistant
 
+import dev.assistant.application.ask.AskProjectUseCase
+import dev.assistant.application.ask.AskToolDecisionParser
+import dev.assistant.application.ask.GitHubSourceLinkBuilder
+import dev.assistant.application.ask.McpProjectToolExecutor
+import dev.assistant.application.ask.ProjectAssistantAnswerParser
+import dev.assistant.application.rag.FixedSizeChunker
+import dev.assistant.application.rag.RagSearcher
 import dev.assistant.application.status.StatusUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
+import dev.assistant.infrastructure.embedding.OllamaEmbeddingGateway
+import dev.assistant.infrastructure.llm.DeepSeekChatGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
+import dev.assistant.infrastructure.storage.FileRagIndexReader
+import dev.assistant.infrastructure.storage.FileRagIndexStorage
 import dev.assistant.infrastructure.storage.FileRepositorySnapshotStorage
 import dev.assistant.presentation.cli.InteractiveShell
 import java.nio.file.Path
@@ -21,10 +32,46 @@ fun main(args: Array<String>) {
 
     val mcpClientFactory = McpClientFactory()
     val snapshotStorage = FileRepositorySnapshotStorage(config)
+    val ragIndexStorage = FileRagIndexStorage()
+    val embeddingGateway = OllamaEmbeddingGateway(
+        baseUrl = config.embeddings.baseUrl,
+        model = config.embeddings.model,
+    )
     val syncUseCase = SyncUseCase(
         config = config,
         mcpClientFactory = mcpClientFactory,
         snapshotStorage = snapshotStorage,
+        chunker = FixedSizeChunker(),
+        embeddingGateway = embeddingGateway,
+        ragIndexStorage = ragIndexStorage,
+    )
+
+    val ragIndexReader = FileRagIndexReader(config)
+    val ragSearcher = RagSearcher(
+        embeddingGateway = embeddingGateway,
+        indexReader = ragIndexReader,
+    )
+    val deepSeekApiKey = System.getenv(config.llm.apiKeyEnv)
+        ?: error("${config.llm.apiKeyEnv} is not set")
+    val chatGateway = DeepSeekChatGateway(
+        baseUrl = config.llm.baseUrl,
+        model = config.llm.model,
+        apiKey = deepSeekApiKey,
+    )
+    val sourceLinkBuilder = GitHubSourceLinkBuilder(config)
+
+    val projectToolExecutor = McpProjectToolExecutor(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+        sourceLinkBuilder = sourceLinkBuilder,
+    )
+    val askProjectUseCase = AskProjectUseCase(
+        ragSearcher = ragSearcher,
+        chatGateway = chatGateway,
+        answerParser = ProjectAssistantAnswerParser(),
+        toolDecisionParser = AskToolDecisionParser(),
+        toolExecutor = projectToolExecutor,
+        sourceLinkBuilder = sourceLinkBuilder,
     )
 
     if (args.isEmpty()) {
@@ -32,6 +79,7 @@ fun main(args: Array<String>) {
             config = config,
             statusUseCase = statusUseCase,
             syncUseCase = syncUseCase,
+            askProjectUseCase = askProjectUseCase,
         ).start()
         return
     }
