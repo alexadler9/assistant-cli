@@ -6,12 +6,15 @@ data class SupportAnswerIssueResult(
     val issue: SupportIssue,
     val comments: List<SupportIssueComment>,
     val ragContext: List<SupportRagContextSource>,
+    val generatedAnswer: GeneratedSupportAnswer,
+    val answerMarkdown: String,
     val message: String,
 )
 
 class SupportAnswerIssueUseCase(
     private val issueGateway: SupportIssueGateway,
     private val ragSearcher: RagSearcher,
+    private val answerGenerator: SupportAnswerGenerator,
     private val contextQueryBuilder: SupportContextQueryBuilder = SupportContextQueryBuilder(),
 ) {
 
@@ -40,11 +43,18 @@ class SupportAnswerIssueUseCase(
                 )
             }
 
+        val generatedAnswer = answerGenerator.generate(
+            context = context,
+            ragContext = ragContext,
+        )
+
         return SupportAnswerIssueResult(
             issue = context.issue,
             comments = context.comments,
             ragContext = ragContext,
-            message = "Support issue context and RAG context loaded",
+            generatedAnswer = generatedAnswer,
+            answerMarkdown = generatedAnswer.toMarkdown(),
+            message = "Support answer generated",
         )
     }
 }

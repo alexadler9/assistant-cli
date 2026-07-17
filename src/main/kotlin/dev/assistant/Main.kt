@@ -12,6 +12,7 @@ import dev.assistant.application.review.PullRequestReviewAnswerParser
 import dev.assistant.application.review.ReviewCommandParser
 import dev.assistant.application.review.ReviewPullRequestUseCase
 import dev.assistant.application.status.StatusUseCase
+import dev.assistant.application.support.LlmSupportAnswerGenerator
 import dev.assistant.application.support.SupportAnswerIssueCommandParser
 import dev.assistant.application.support.SupportAnswerIssueUseCase
 import dev.assistant.application.sync.SyncUseCase
@@ -108,9 +109,13 @@ fun main(args: Array<String>) {
         config = config,
         mcpClientFactory = mcpClientFactory,
     )
+    val supportAnswerGenerator = LlmSupportAnswerGenerator(
+        chatGateway = chatGateway,
+    )
     val supportAnswerIssueUseCase = SupportAnswerIssueUseCase(
         issueGateway = supportIssueGateway,
         ragSearcher = ragSearcher,
+        answerGenerator = supportAnswerGenerator,
     )
 
     if (args.isEmpty()) {
@@ -241,6 +246,10 @@ fun main(args: Array<String>) {
                 println("${index + 1}. ${source.path}:${source.startLine ?: "?"}-${source.endLine ?: "?"}")
                 println(source.preview.trim().ifBlank { "<empty>" })
             }
+
+            println()
+            println("Generated answer:")
+            println(result.answerMarkdown)
 
             println()
             println(result.message)
