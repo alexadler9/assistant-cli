@@ -28,7 +28,7 @@
         "transport": "stdio",
         "command": "node",
         "args": [
-          "C:/dev/github-mcp-server/src/server.mjs"
+          "tools/github-mcp-server/src/server.mjs"
         ],
         "env": {
           "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"

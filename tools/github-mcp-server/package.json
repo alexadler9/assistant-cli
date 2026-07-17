@@ -1,0 +1,12 @@
+{
+  "name": "assistant-github-mcp-server",
+  "version": "1.1.0",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "assistant-github-mcp-server": "src/server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
