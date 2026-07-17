@@ -12,11 +12,14 @@ import dev.assistant.application.review.PullRequestReviewAnswerParser
 import dev.assistant.application.review.ReviewCommandParser
 import dev.assistant.application.review.ReviewPullRequestUseCase
 import dev.assistant.application.status.StatusUseCase
+import dev.assistant.application.support.SupportAnswerIssueCommandParser
+import dev.assistant.application.support.SupportAnswerIssueUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AssistantConfigLoader
 import dev.assistant.infrastructure.embedding.OllamaEmbeddingGateway
 import dev.assistant.infrastructure.github.McpPullRequestGateway
 import dev.assistant.infrastructure.github.McpPullRequestReviewPublisher
+import dev.assistant.infrastructure.github.McpSupportIssueGateway
 import dev.assistant.infrastructure.llm.DeepSeekChatGateway
 import dev.assistant.infrastructure.mcp.McpClientFactory
 import dev.assistant.infrastructure.storage.FileRagIndexReader
@@ -98,6 +101,15 @@ fun main(args: Array<String>) {
         ragSearcher = ragSearcher,
         reviewGenerator = reviewGenerator,
         reviewPublisher = reviewPublisher,
+    )
+
+    val supportAnswerIssueCommandParser = SupportAnswerIssueCommandParser()
+    val supportIssueGateway = McpSupportIssueGateway(
+        config = config,
+        mcpClientFactory = mcpClientFactory,
+    )
+    val supportAnswerIssueUseCase = SupportAnswerIssueUseCase(
+        issueGateway = supportIssueGateway,
     )
 
     if (args.isEmpty()) {
@@ -198,6 +210,32 @@ fun main(args: Array<String>) {
             println(result.message)
         }
 
+        "support-answer-issue" -> {
+            val options = supportAnswerIssueCommandParser.parse(args.drop(1))
+            val result = supportAnswerIssueUseCase.answer(options)
+
+            println("Support issue")
+            println("Issue: #${result.issue.number} ${result.issue.title}")
+            println("State: ${result.issue.state}")
+            println("URL: ${result.issue.url ?: "unknown"}")
+            println("Author: ${result.issue.author ?: "unknown"}")
+            println("Labels: ${if (result.issue.labels.isEmpty()) "none" else result.issue.labels.joinToString()}")
+            println("Comments: ${result.comments.size}")
+            println()
+            println("Body:")
+            println(result.issue.body.trim().ifBlank { "<empty>" })
+
+            val lastComment = result.comments.lastOrNull()
+            if (lastComment != null) {
+                println()
+                println("Last comment by ${lastComment.author ?: "unknown"}:")
+                println(lastComment.body.trim().ifBlank { "<empty>" })
+            }
+
+            println()
+            println(result.message)
+        }
+
         else -> {
             println("Неизвестная команда: $command")
             printHelp()
@@ -235,6 +273,7 @@ private fun printHelp() {
           assistant-cli index-repository                        Построить snapshot репозитория и RAG index
           assistant-cli review-pr --number <number> --dry-run   Проанализировать PR без публикации ревью
           assistant-cli review-pr --number <number> --publish   Проанализировать PR и опубликовать ревью
+          assistant-cli support-answer-issue --number <number> --dry-run     Загрузить support issue context
 
         Интерактивные команды:
           /ask <вопрос>     Задать вопрос о целевом проекте
