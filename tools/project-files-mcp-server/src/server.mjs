@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
 const SERVER_NAME = "assistant-project-files-mcp-server";
-const SERVER_VERSION = "1.0.0";
+const SERVER_VERSION = "1.1.0";
 
 const PROJECT_ROOT = resolveProjectRoot();
 
 const DEFAULT_MAX_RESULTS = 200;
 const DEFAULT_MAX_CHARS = 120_000;
+const DEFAULT_MAX_DIFF_CHARS = 60_000;
+const MAX_CHANGE_CONTENT_CHARS = 120_000;
 
 const BLOCKED_DIR_NAMES = new Set([
   ".git",
@@ -86,6 +90,28 @@ const tools = [
       path: stringSchema("File path relative to project root."),
       maxChars: numberSchema("Optional maximum content length."),
     }, ["path"]),
+  },
+  {
+    name: "project_preview_write_file",
+    description: "Prepare a unified diff for creating or overwriting one project file without changing the project. Use this after reading relevant files when the user asks to create or update documentation or code.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: objectSchema({
+      path: stringSchema("File path relative to project root."),
+      content: stringSchema("Proposed complete file content."),
+      maxDiffChars: numberSchema("Optional maximum diff length."),
+    }, ["path", "content"]),
+  },
+  {
+    name: "project_preview_replace_in_file",
+    description: "Prepare a unified diff for an exact text replacement without changing the project. Use this after reading the target file when the requested change is a small known replacement.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    inputSchema: objectSchema({
+      path: stringSchema("File path relative to project root."),
+      oldText: stringSchema("Exact text to replace."),
+      newText: stringSchema("Proposed replacement text."),
+      replaceAll: booleanSchema("Optional flag. If true, preview all replacements. Default is false."),
+      maxDiffChars: numberSchema("Optional maximum diff length."),
+    }, ["path", "oldText", "newText"]),
   },
   {
     name: "project_write_file",
@@ -297,6 +323,72 @@ function makeLineContext(lines, lineIndex, contextLines) {
     .join("\n");
 }
 
+
+function sha256(value) {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function requireChangeContent(value, name) {
+  if (value.length > MAX_CHANGE_CONTENT_CHARS) {
+    throw new Error(`Argument '${name}' is too large: ${value.length} chars`);
+  }
+}
+
+async function buildUnifiedDiff(relativePath, original, updated, originalExists, maxDiffChars) {
+  if (original === updated) {
+    return { diff: "", diffTruncated: false };
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "assistant-file-preview-"));
+  const beforePath = path.join(tempDir, "before.txt");
+  const afterPath = path.join(tempDir, "after.txt");
+
+  try {
+    fs.writeFileSync(beforePath, original, "utf8");
+    fs.writeFileSync(afterPath, updated, "utf8");
+
+    let stdout = "";
+
+    try {
+      const result = await execFileAsync(
+        "git",
+        ["diff", "--no-index", "--no-color", "--unified=3", "--", beforePath, afterPath],
+        { maxBuffer: 10 * 1024 * 1024 },
+      );
+      stdout = result.stdout;
+    } catch (error) {
+      if (error?.code !== 1) {
+        throw error;
+      }
+      stdout = error.stdout ?? "";
+    }
+
+    const lines = stdout.split(/\r?\n/);
+    const hunkIndex = lines.findIndex((line) => line.startsWith("@@"));
+    const hunks = hunkIndex === -1 ? [] : lines.slice(hunkIndex);
+    const projectPath = relativePath.replaceAll("\\", "/");
+    const headers = [
+      `diff --git a/${projectPath} b/${projectPath}`,
+      ...(originalExists ? [] : ["new file mode 100644"]),
+      originalExists ? `--- a/${projectPath}` : "--- /dev/null",
+      `+++ b/${projectPath}`,
+    ];
+    const fullDiff = [...headers, ...hunks].join("\n").trimEnd() + "\n";
+    const diffTruncated = fullDiff.length > maxDiffChars;
+
+    return {
+      diff: diffTruncated ? fullDiff.slice(0, maxDiffChars) : fullDiff,
+      diffTruncated,
+    };
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function makeOperationId(applyTool, applyArguments, originalSha256) {
+  return sha256(JSON.stringify({ applyTool, applyArguments, originalSha256 }));
+}
+
 async function handleTool(name, args) {
   switch (name) {
     case "project_list_files": {
@@ -397,6 +489,128 @@ async function handleTool(name, args) {
         sizeChars: result.sizeChars,
         truncated: result.truncated,
         content: result.content,
+      };
+    }
+
+    case "project_preview_write_file": {
+      const relativePath = requireString(args, "path");
+      const content = requireString(args, "content");
+      const maxDiffChars = Math.max(1, optionalNumber(args, "maxDiffChars", DEFAULT_MAX_DIFF_CHARS));
+      requireChangeContent(content, "content");
+
+      const absolutePath = resolveSafePath(relativePath);
+      const targetExists = fs.existsSync(absolutePath);
+      let original = "";
+
+      if (targetExists) {
+        const stat = fs.statSync(absolutePath);
+        if (!stat.isFile()) {
+          throw new Error(`Path is not a file: ${relativePath}`);
+        }
+        if (!isProbablyTextFile(absolutePath)) {
+          throw new Error(`File does not look like a supported text file: ${relativePath}`);
+        }
+        original = fs.readFileSync(absolutePath, "utf8");
+      }
+
+      const originalSha256 = targetExists ? sha256(original) : null;
+      const applyTool = "project_write_file";
+      const applyArguments = {
+        path: toProjectPath(absolutePath),
+        content,
+      };
+      const preview = await buildUnifiedDiff(
+        applyArguments.path,
+        original,
+        content,
+        targetExists,
+        maxDiffChars,
+      );
+
+      return {
+        projectRoot: PROJECT_ROOT,
+        operationId: makeOperationId(applyTool, applyArguments, originalSha256),
+        operation: targetExists ? "overwrite_file" : "create_file",
+        applyTool,
+        applyArguments,
+        path: applyArguments.path,
+        targetExists,
+        originalSha256,
+        changed: original !== content,
+        diffTruncated: preview.diffTruncated,
+        diff: preview.diff,
+        applied: false,
+      };
+    }
+
+    case "project_preview_replace_in_file": {
+      const relativePath = requireString(args, "path");
+      const oldText = requireString(args, "oldText");
+      const newText = requireString(args, "newText");
+      const replaceAll = optionalBoolean(args, "replaceAll", false);
+      const maxDiffChars = Math.max(1, optionalNumber(args, "maxDiffChars", DEFAULT_MAX_DIFF_CHARS));
+      requireChangeContent(oldText, "oldText");
+      requireChangeContent(newText, "newText");
+
+      const absolutePath = resolveSafePath(relativePath);
+      const stat = fs.statSync(absolutePath);
+
+      if (!stat.isFile()) {
+        throw new Error(`Path is not a file: ${relativePath}`);
+      }
+      if (!isProbablyTextFile(absolutePath)) {
+        throw new Error(`File does not look like a supported text file: ${relativePath}`);
+      }
+
+      const original = fs.readFileSync(absolutePath, "utf8");
+      const firstIndex = original.indexOf(oldText);
+
+      if (firstIndex === -1) {
+        throw new Error(`Text to replace was not found in ${relativePath}`);
+      }
+
+      let updated;
+      let replacements;
+
+      if (replaceAll) {
+        const parts = original.split(oldText);
+        replacements = parts.length - 1;
+        updated = parts.join(newText);
+      } else {
+        replacements = 1;
+        updated = original.slice(0, firstIndex) + newText + original.slice(firstIndex + oldText.length);
+      }
+
+      const originalSha256 = sha256(original);
+      const applyTool = "project_replace_in_file";
+      const applyArguments = {
+        path: toProjectPath(absolutePath),
+        oldText,
+        newText,
+        replaceAll,
+      };
+      const preview = await buildUnifiedDiff(
+        applyArguments.path,
+        original,
+        updated,
+        true,
+        maxDiffChars,
+      );
+
+      return {
+        projectRoot: PROJECT_ROOT,
+        operationId: makeOperationId(applyTool, applyArguments, originalSha256),
+        operation: "replace_in_file",
+        applyTool,
+        applyArguments,
+        path: applyArguments.path,
+        targetExists: true,
+        originalSha256,
+        replacements,
+        changed: original !== updated,
+        diffTruncated: preview.diffTruncated,
+        diff: preview.diff,
+        applied: false,
       };
     }
 

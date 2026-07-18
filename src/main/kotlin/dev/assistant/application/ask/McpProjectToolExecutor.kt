@@ -73,6 +73,7 @@ class McpProjectToolExecutor(
                 arguments = call.arguments,
             ),
             content = "Tool call blocked: mutating tools are not allowed in the read-only agent loop",
+            payload = null,
         )
     }
 
@@ -110,6 +111,7 @@ class McpProjectToolExecutor(
                     arguments = guardedArguments,
                     source = source,
                     content = json.encodeToString(JsonObject.serializer(), result),
+                    payload = result,
                 )
             }.getOrElse { error ->
                 ExecutedToolResult(
@@ -117,6 +119,7 @@ class McpProjectToolExecutor(
                     arguments = guardedArguments,
                     source = source,
                     content = "Tool call failed: ${error.message}",
+                    payload = null,
                 )
             }
         }
@@ -207,6 +210,11 @@ class McpProjectToolExecutor(
             "project_git_diff" -> {
                 clampInt(name = "maxChars", default = 40_000, maximum = 60_000)
             }
+
+            "project_preview_write_file",
+            "project_preview_replace_in_file" -> {
+                clampInt(name = "maxDiffChars", default = 40_000, maximum = 60_000)
+            }
         }
 
         return JsonObject(guarded)
@@ -287,6 +295,8 @@ class McpProjectToolExecutor(
             "project_read_file" -> "Local file: $path"
             "project_write_file" -> "Local file write: $path"
             "project_replace_in_file" -> "Local file replace: $path"
+            "project_preview_write_file" -> "Local file write preview: $path"
+            "project_preview_replace_in_file" -> "Local file replace preview: $path"
             "project_git_diff" -> "Local git diff: $path"
             else -> "Local project files: $path"
         }

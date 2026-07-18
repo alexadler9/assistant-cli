@@ -19,7 +19,14 @@ class DeepSeekChatGateway(
     },
 ) : ChatGateway {
 
-    override fun chat(messages: List<ChatMessage>): String {
+    override fun chat(
+        messages: List<ChatMessage>,
+        maxTokens: Int,
+    ): String {
+        require(maxTokens in 1..MAX_OUTPUT_TOKENS) {
+            "maxTokens must be in 1..$MAX_OUTPUT_TOKENS, actual=$maxTokens"
+        }
+
         val endpoint = URI.create("${baseUrl.trimEnd('/')}/chat/completions")
 
         val body = json.encodeToString(
@@ -32,7 +39,7 @@ class DeepSeekChatGateway(
                     )
                 },
                 temperature = 0.2,
-                maxTokens = 1_200,
+                maxTokens = maxTokens,
             ),
         )
 
@@ -52,13 +59,17 @@ class DeepSeekChatGateway(
         }
 
         val decoded = json.decodeFromString<DeepSeekChatResponse>(response.body())
+        val choice = decoded.choices.firstOrNull()
+            ?: error("DeepSeek returned no choices")
 
-        return decoded.choices
-            .firstOrNull()
-            ?.message
+        return choice.message
             ?.content
             ?.trim()
             ?: error("DeepSeek returned empty response")
+    }
+
+    private companion object {
+        const val MAX_OUTPUT_TOKENS = 8_000
     }
 }
 

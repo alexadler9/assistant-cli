@@ -5,6 +5,12 @@ import dev.assistant.application.rag.RagSearcher
 import dev.assistant.infrastructure.llm.ChatGateway
 import dev.assistant.infrastructure.llm.ChatMessage
 import dev.assistant.infrastructure.mcp.McpTool
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class AskProjectUseCase(
     private val ragSearcher: RagSearcher,
@@ -41,6 +47,8 @@ class AskProjectUseCase(
             return noRelevantContextResult()
         }
 
+        val changeProposal = buildChangeProposal(loopResult.toolResults)
+
         val rawAnswer = chatGateway.chat(
             messages = listOf(
                 ChatMessage(
@@ -56,6 +64,7 @@ class AskProjectUseCase(
                     ),
                 ),
             ),
+            maxTokens = ANSWER_MAX_TOKENS,
         )
 
         val parsed = answerParser.parse(rawAnswer)
@@ -68,6 +77,7 @@ class AskProjectUseCase(
         return AskProjectResult(
             answer = parsed.answer,
             sources = validatedSources,
+            changeProposal = changeProposal,
         )
     }
 
@@ -187,6 +197,7 @@ class AskProjectUseCase(
                     ),
                 ),
             ),
+            maxTokens = PLANNER_MAX_TOKENS,
         )
 
         return runCatching {
@@ -208,11 +219,11 @@ class AskProjectUseCase(
             Тебе даны:
             - USER QUESTION
             - RETRIEVED SNAPSHOT CONTEXT
-            - AVAILABLE READ-ONLY MCP TOOLS с description и inputSchema
+            - AVAILABLE SAFE MCP TOOLS с description и inputSchema
             - TOOL OBSERVATIONS от уже выполненных шагов
 
             Это многошаговый цикл. На каждом шаге выбери ровно одно действие:
-            - call_tools: вызвать один или несколько read-only tools и затем получить новые observations;
+            - call_tools: вызвать один или несколько безопасных tools без сохранения изменений и затем получить новые observations;
             - finish: данных уже достаточно, можно переходить к финальному ответу;
             - no_relevant_context: ни контекст, ни tools не позволяют обоснованно ответить.
 
@@ -224,13 +235,21 @@ class AskProjectUseCase(
             - Если подходящих chunks нет, relevantChunkIds должен быть пустым.
 
             Правила многошаговой работы с файлами:
+            - Пользователь формулирует цель, а не пошаговую инструкцию. Сам определи, какие безопасные действия нужны для результата.
             - Для задач вида "найди все места" сначала используй детерминированный точный поиск, а не RAG.
-            - После поиска изучи TOOL OBSERVATIONS и прочитай найденные файлы, если нужно объяснить смысл мест использования.
+            - После поиска изучи TOOL OBSERVATIONS и прочитай только те найденные файлы, которые нужны для понимания результата. Не требуй от пользователя заранее указывать количество файлов.
+            - Для создания или обновления документации сначала выясни по структуре проекта и существующим документам подходящее расположение, имя и формат файла.
+            - Если пользователь не указал путь или имя нового документа, выбери их по соглашениям репозитория и объясни выбор в финальном ответе.
+            - Новый документ должен быть законченным, но компактным: обычно до 1000 слов, если цель не требует большего объёма.
             - Не вызывай чтение файла с выдуманным путём: путь должен появиться в retrieved context или предыдущих observations.
             - Не повторяй тот же tool call с теми же arguments: такие вызовы будут отфильтрованы runtime-ом.
             - Если observation содержит truncated=true, не утверждай, что результат полный: сузь область поиска или явно сообщи о лимите.
             - Если observations уже достаточны, верни finish.
-            - Не пытайся создавать или изменять файлы: в этом цикле доступны только read-only tools.
+            - Реальные tools записи недоступны в этом цикле и не должны вызываться.
+            - Если пользователь просит создать или изменить файл, сначала исследуй связанные файлы, затем используй доступную preview-capability, которая явно готовит diff без записи.
+            - Не вызывай preview-capability для обычных вопросов, анализа или точного поиска.
+            - После успешного preview изменения уже достаточно данных: верни finish.
+            - Никогда не утверждай, что preview уже применён к проекту.
 
             Важное правило про авторитетность источников:
             - RETRIEVED SNAPSHOT CONTEXT подходит для проиндексированной реализации и документации.
@@ -238,7 +257,7 @@ class AskProjectUseCase(
             - Для live-состояния GitHub используй подходящий GitHub read-only tool.
 
             Правила выбора tools:
-            - Выбирай tools только из AVAILABLE READ-ONLY MCP TOOLS.
+            - Выбирай tools только из AVAILABLE SAFE MCP TOOLS.
             - Не придумывай tool names или capabilities.
             - Arguments формируй только по inputSchema выбранного tool-а.
             - Не вызывай tools "на всякий случай".
@@ -284,7 +303,7 @@ class AskProjectUseCase(
         observations: List<ExecutedToolResult>,
     ): String {
         val toolsText = if (availableTools.isEmpty()) {
-            "No available read-only MCP tools."
+            "No available safe MCP tools."
         } else {
             availableTools.joinToString(separator = "\n\n") { tool ->
                 """
@@ -329,7 +348,7 @@ class AskProjectUseCase(
             USER QUESTION:
             $question
 
-            AVAILABLE READ-ONLY MCP TOOLS:
+            AVAILABLE SAFE MCP TOOLS:
             $toolsText
 
             RETRIEVED SNAPSHOT CONTEXT:
@@ -358,6 +377,13 @@ class AskProjectUseCase(
             Не выдумывай факты о проекте.
             Если данных недостаточно, честно скажи, чего не хватает.
             Для точного текущего состояния считай MCP TOOL RESULTS более авторитетными, чем snapshot context.
+
+            Если MCP TOOL RESULTS содержат preview изменения файла:
+            - это только предложение, файл ещё не изменён;
+            - кратко объясни, что предлагается изменить и почему выбран такой путь/формат;
+            - явно скажи, что изменения не применены;
+            - не дублируй содержимое создаваемого документа или полный unified diff в answer: host выведет diff отдельно;
+            - ответ должен быть компактным: не более 8 коротких абзацев.
 
             Верни строго JSON без markdown:
             {
@@ -513,6 +539,70 @@ class AskProjectUseCase(
         }
     }
 
+
+    private fun buildChangeProposal(
+        toolResults: List<ExecutedToolResult>,
+    ): ProjectChangeProposal? {
+        val changes = toolResults
+            .mapNotNull(::parseChangePreview)
+            .filter { it.changed }
+            .distinctBy { it.operationId }
+
+        return changes
+            .takeIf { it.isNotEmpty() }
+            ?.let(::ProjectChangeProposal)
+    }
+
+    private fun parseChangePreview(
+        toolResult: ExecutedToolResult,
+    ): ProjectChangePreview? {
+        if (toolResult.toolName !in PREVIEW_TOOL_NAMES) {
+            return null
+        }
+
+        val payload = toolResult.payload ?: return null
+        val ok = payload["ok"]
+            ?.jsonPrimitive
+            ?.booleanOrNull
+            ?: false
+
+        if (!ok) {
+            return null
+        }
+
+        val result = payload["result"]?.jsonObject ?: return null
+        val operationId = result.string("operationId") ?: return null
+        val path = result.string("path") ?: return null
+        val applyTool = result.string("applyTool") ?: return null
+        val applyArguments = result["applyArguments"] as? JsonObject ?: return null
+        val changed = result["changed"]
+            ?.jsonPrimitive
+            ?.booleanOrNull
+            ?: false
+        val diff = result.string("diff").orEmpty()
+        val diffTruncated = result["diffTruncated"]
+            ?.jsonPrimitive
+            ?.booleanOrNull
+            ?: false
+        val originalSha256 = (result["originalSha256"] as? JsonPrimitive)
+            ?.contentOrNull
+
+        return ProjectChangePreview(
+            operationId = operationId,
+            path = path,
+            applyTool = applyTool,
+            applyArguments = applyArguments,
+            originalSha256 = originalSha256,
+            changed = changed,
+            diff = diff,
+            diffTruncated = diffTruncated,
+        )
+    }
+
+    private fun JsonObject.string(name: String): String? {
+        return (this[name] as? JsonPrimitive)?.contentOrNull
+    }
+
     private fun sourceRef(searchResults: List<RagSearchResult>): String {
         return searchResults.firstOrNull()?.commitSha
             ?: searchResults.firstOrNull()?.ref
@@ -567,11 +657,19 @@ class AskProjectUseCase(
         const val ACTION_ANSWER_WITH_CONTEXT = "answer_with_context"
         const val ACTION_NO_RELEVANT_CONTEXT = "no_relevant_context"
 
+        const val PLANNER_MAX_TOKENS = 6_000
+        const val ANSWER_MAX_TOKENS = 2_400
+
         const val MAX_AGENT_STEPS = 6
         const val MAX_TOTAL_TOOL_CALLS = 8
         const val MAX_RAG_PREVIEW_CHUNKS = 5
         const val MAX_RAG_PREVIEW_CHARS = 700
         const val MAX_TOOL_RESULT_CHARS = 20_000
         const val MAX_TOOL_CONTEXT_CHARS = 100_000
+
+        val PREVIEW_TOOL_NAMES = setOf(
+            "project_preview_write_file",
+            "project_preview_replace_in_file",
+        )
     }
 }

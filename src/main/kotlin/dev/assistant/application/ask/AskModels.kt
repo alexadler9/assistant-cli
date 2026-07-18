@@ -24,6 +24,22 @@ data class ProjectAssistantSource(
 data class AskProjectResult(
     val answer: String,
     val sources: List<ProjectAssistantSource>,
+    val changeProposal: ProjectChangeProposal? = null,
+)
+
+data class ProjectChangeProposal(
+    val changes: List<ProjectChangePreview>,
+)
+
+data class ProjectChangePreview(
+    val operationId: String,
+    val path: String,
+    val applyTool: String,
+    val applyArguments: JsonObject,
+    val originalSha256: String?,
+    val changed: Boolean,
+    val diff: String,
+    val diffTruncated: Boolean,
 )
 
 @Serializable
@@ -45,4 +61,5 @@ data class ExecutedToolResult(
     val arguments: JsonObject,
     val source: ProjectAssistantSource,
     val content: String,
+    val payload: JsonObject? = null,
 )

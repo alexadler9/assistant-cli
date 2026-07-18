@@ -149,6 +149,29 @@ class InteractiveShell(
                     println("- ${formatSource(source)}")
                 }
             }
+
+            result.changeProposal?.let { proposal ->
+                println()
+                println("Предлагаемые изменения (не применены):")
+
+                proposal.changes.forEachIndexed { index, change ->
+                    println()
+                    println("${index + 1}. ${change.path}")
+
+                    if (change.diff.isBlank()) {
+                        println("Изменений нет")
+                    } else {
+                        println(change.diff.trimEnd())
+                    }
+
+                    if (change.diffTruncated) {
+                        println("[diff обрезан по лимиту]")
+                    }
+                }
+
+                println()
+                println("Файлы проекта не изменены. На этом этапе доступен только preview.")
+            }
         }.onFailure { error ->
             println("Ask failed: ${error.message}")
         }
