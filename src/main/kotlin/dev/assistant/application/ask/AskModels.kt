@@ -42,6 +42,19 @@ data class ProjectChangePreview(
     val diffTruncated: Boolean,
 )
 
+data class ProjectChangeApplyResult(
+    val allApplied: Boolean,
+    val items: List<ProjectChangeApplyItem>,
+    val diff: String,
+    val diffTruncated: Boolean,
+)
+
+data class ProjectChangeApplyItem(
+    val path: String,
+    val applied: Boolean,
+    val message: String? = null,
+)
+
 @Serializable
 data class AskToolDecision(
     val action: String = "no_relevant_context",

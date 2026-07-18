@@ -2,6 +2,8 @@ package dev.assistant.presentation.cli
 
 import dev.assistant.application.ask.AskProjectUseCase
 import dev.assistant.application.ask.ProjectAssistantSource
+import dev.assistant.application.ask.ProjectChangeApplyResult
+import dev.assistant.application.ask.ProjectChangeProposal
 import dev.assistant.application.status.StatusUseCase
 import dev.assistant.application.sync.SyncUseCase
 import dev.assistant.config.AppConfig
@@ -23,6 +25,8 @@ class InteractiveShell(
         println("Введите /exit, чтобы завершить работу")
         println()
 
+        var pendingProposal: ProjectChangeProposal? = null
+
         while (true) {
             print("> ")
 
@@ -31,6 +35,31 @@ class InteractiveShell(
                 .orEmpty()
 
             if (input.isBlank()) {
+                continue
+            }
+
+            val pending = pendingProposal
+            if (pending != null) {
+                when (input.lowercase()) {
+                    "да", "yes", "y" -> {
+                        applyPendingProposal(pending)
+                        pendingProposal = null
+                        continue
+                    }
+
+                    "нет", "no", "n" -> {
+                        pendingProposal = null
+                        println("Предложение отменено. Файлы проекта не изменены.")
+                        continue
+                    }
+
+                    else -> {
+                        pendingProposal = null
+                        println("Предыдущее предложение отменено: получена новая команда.")
+                    }
+                }
+            } else if (input.lowercase() in CONFIRMATION_WORDS) {
+                println("Нет ожидающих изменений для применения.")
                 continue
             }
 
@@ -58,11 +87,11 @@ class InteractiveShell(
 
                 input.startsWith("/ask ") -> {
                     val question = input.removePrefix("/ask ").trim()
-                    handleAsk(question)
+                    pendingProposal = handleAsk(question)
                 }
 
                 else -> {
-                    handleAsk(input)
+                    pendingProposal = handleAsk(input)
                 }
             }
         }
@@ -127,53 +156,92 @@ class InteractiveShell(
         }
     }
 
-    private fun handleAsk(question: String) {
+    private fun handleAsk(question: String): ProjectChangeProposal? {
         if (question.isBlank()) {
             println("Question is empty")
-            return
+            return null
         }
 
-        runCatching {
+        return runCatching {
             runWithProgressMessage("Агент думает") {
                 askProjectUseCase.ask(question)
             }
-        }.onSuccess { result ->
-            println("Ответ:")
-            println(result.answer)
+        }.fold(
+            onSuccess = { result ->
+                println("Ответ:")
+                println(result.answer)
 
-            if (result.sources.isNotEmpty()) {
-                println()
-                println("Источники:")
-
-                result.sources.forEach { source ->
-                    println("- ${formatSource(source)}")
-                }
-            }
-
-            result.changeProposal?.let { proposal ->
-                println()
-                println("Предлагаемые изменения (не применены):")
-
-                proposal.changes.forEachIndexed { index, change ->
+                if (result.sources.isNotEmpty()) {
                     println()
-                    println("${index + 1}. ${change.path}")
+                    println("Источники:")
 
-                    if (change.diff.isBlank()) {
-                        println("Изменений нет")
-                    } else {
-                        println(change.diff.trimEnd())
-                    }
-
-                    if (change.diffTruncated) {
-                        println("[diff обрезан по лимиту]")
+                    result.sources.forEach { source ->
+                        println("- ${formatSource(source)}")
                     }
                 }
 
-                println()
-                println("Файлы проекта не изменены. На этом этапе доступен только preview.")
+                result.changeProposal?.let { proposal ->
+                    println()
+                    println("Предлагаемые изменения (не применены):")
+
+                    proposal.changes.forEachIndexed { index, change ->
+                        println()
+                        println("${index + 1}. ${change.path}")
+
+                        if (change.diff.isBlank()) {
+                            println("Изменений нет")
+                        } else {
+                            println(change.diff.trimEnd())
+                        }
+
+                        if (change.diffTruncated) {
+                            println("[diff обрезан по лимиту]")
+                        }
+                    }
+
+                    println()
+                    println("Применить эти изменения? Введите: да / нет")
+                }
+
+                result.changeProposal
+            },
+            onFailure = { error ->
+                println("Ask failed: ${error.message}")
+                null
+            },
+        )
+    }
+
+    private fun applyPendingProposal(proposal: ProjectChangeProposal) {
+        val result = runCatching {
+            runWithProgressMessage("Применяю изменения") {
+                askProjectUseCase.applyChangeProposal(proposal)
             }
-        }.onFailure { error ->
-            println("Ask failed: ${error.message}")
+        }.getOrElse { error ->
+            println("Не удалось применить изменения: ${error.message}")
+            return
+        }
+
+        printApplyResult(result)
+    }
+
+    private fun printApplyResult(result: ProjectChangeApplyResult) {
+        println(if (result.allApplied) "Изменения применены:" else "Результат применения изменений:")
+
+        result.items.forEach { item ->
+            val status = if (item.applied) "применено" else "не применено"
+            val details = item.message?.let { ": $it" }.orEmpty()
+            println("- ${item.path}: $status$details")
+        }
+
+        if (result.diff.isNotBlank()) {
+            println()
+            println("Итоговый git diff:")
+            println(result.diff.trimEnd())
+        }
+
+        if (result.diffTruncated) {
+            println("[итоговый diff обрезан по лимиту]")
         }
     }
 
@@ -273,5 +341,10 @@ class InteractiveShell(
         const val PROGRESS_FRAME_DELAY_MS = 350L
         const val PROGRESS_THREAD_JOIN_TIMEOUT_MS = 1_000L
         const val CONSOLE_LINE_CLEAR_WIDTH = 140
+
+        val CONFIRMATION_WORDS = setOf(
+            "да", "yes", "y",
+            "нет", "no", "n",
+        )
     }
 }

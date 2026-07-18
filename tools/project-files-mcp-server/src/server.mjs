@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 const SERVER_NAME = "assistant-project-files-mcp-server";
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.2.0";
 
 const PROJECT_ROOT = resolveProjectRoot();
 
@@ -120,7 +120,9 @@ const tools = [
     inputSchema: objectSchema({
       path: stringSchema("File path relative to project root."),
       content: stringSchema("New complete file content."),
-    }, ["path", "content"]),
+      expectedTargetExists: booleanSchema("Expected file existence captured during preview."),
+      expectedOriginalSha256: stringSchema("Expected SHA-256 of the original file when it existed during preview."),
+    }, ["path", "content", "expectedTargetExists"]),
   },
   {
     name: "project_replace_in_file",
@@ -131,7 +133,9 @@ const tools = [
       oldText: stringSchema("Exact text to replace."),
       newText: stringSchema("Replacement text."),
       replaceAll: booleanSchema("Optional flag. If true, replace all occurrences. Default is false."),
-    }, ["path", "oldText", "newText"]),
+      expectedTargetExists: booleanSchema("Expected file existence captured during preview."),
+      expectedOriginalSha256: stringSchema("Expected SHA-256 of the original file captured during preview."),
+    }, ["path", "oldText", "newText", "expectedTargetExists", "expectedOriginalSha256"]),
   },
   {
     name: "project_git_diff",
@@ -197,6 +201,14 @@ function optionalNumber(args, name, fallback) {
   return value;
 }
 
+function requireBoolean(args, name) {
+  const value = args?.[name];
+  if (typeof value !== "boolean") {
+    throw new Error(`Missing required boolean argument '${name}'`);
+  }
+  return value;
+}
+
 function optionalBoolean(args, name, fallback) {
   const value = args?.[name];
   if (value === undefined || value === null) return fallback;
@@ -204,6 +216,32 @@ function optionalBoolean(args, name, fallback) {
     throw new Error(`Argument '${name}' must be a boolean`);
   }
   return value;
+}
+
+function verifyExpectedFileState(absolutePath, relativePath, expectedTargetExists, expectedOriginalSha256) {
+  const currentExists = fs.existsSync(absolutePath);
+
+  if (currentExists !== expectedTargetExists) {
+    throw new Error(`File state changed after preview: ${relativePath}`);
+  }
+
+  if (!expectedTargetExists) {
+    return;
+  }
+
+  const stat = fs.statSync(absolutePath);
+  if (!stat.isFile()) {
+    throw new Error(`Path is not a file: ${relativePath}`);
+  }
+
+  if (!expectedOriginalSha256) {
+    throw new Error(`Missing expectedOriginalSha256 for existing file: ${relativePath}`);
+  }
+
+  const current = fs.readFileSync(absolutePath, "utf8");
+  if (sha256(current) !== expectedOriginalSha256) {
+    throw new Error(`File changed after preview: ${relativePath}`);
+  }
 }
 
 function resolveSafePath(relativePath) {
@@ -518,6 +556,8 @@ async function handleTool(name, args) {
       const applyArguments = {
         path: toProjectPath(absolutePath),
         content,
+        expectedTargetExists: targetExists,
+        ...(originalSha256 ? { expectedOriginalSha256: originalSha256 } : {}),
       };
       const preview = await buildUnifiedDiff(
         applyArguments.path,
@@ -588,6 +628,8 @@ async function handleTool(name, args) {
         oldText,
         newText,
         replaceAll,
+        expectedTargetExists: true,
+        expectedOriginalSha256: originalSha256,
       };
       const preview = await buildUnifiedDiff(
         applyArguments.path,
@@ -617,7 +659,16 @@ async function handleTool(name, args) {
     case "project_write_file": {
       const relativePath = requireString(args, "path");
       const content = requireString(args, "content");
+      const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
+      const expectedOriginalSha256 = optionalString(args, "expectedOriginalSha256");
       const absolutePath = resolveSafePath(relativePath);
+
+      verifyExpectedFileState(
+        absolutePath,
+        relativePath,
+        expectedTargetExists,
+        expectedOriginalSha256,
+      );
 
       fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
       fs.writeFileSync(absolutePath, content, "utf8");
@@ -635,7 +686,16 @@ async function handleTool(name, args) {
       const oldText = requireString(args, "oldText");
       const newText = requireString(args, "newText");
       const replaceAll = optionalBoolean(args, "replaceAll", false);
+      const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
+      const expectedOriginalSha256 = requireString(args, "expectedOriginalSha256");
       const absolutePath = resolveSafePath(relativePath);
+
+      verifyExpectedFileState(
+        absolutePath,
+        relativePath,
+        expectedTargetExists,
+        expectedOriginalSha256,
+      );
 
       const stat = fs.statSync(absolutePath);
       if (!stat.isFile()) {

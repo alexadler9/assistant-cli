@@ -60,6 +60,69 @@ class McpProjectToolExecutor(
             }
     }
 
+    override fun executeConfirmedChanges(
+        changes: List<ProjectChangePreview>,
+    ): List<ExecutedToolResult> {
+        if (changes.isEmpty()) {
+            return emptyList()
+        }
+
+        val toolsByName = loadToolsByServer()
+            .values
+            .flatten()
+            .associateBy { it.tool.name }
+
+        return changes
+            .take(MAX_CONFIRMED_CHANGES)
+            .map { change ->
+                val availableTool = toolsByName[change.applyTool]
+
+                if (availableTool == null) {
+                    return@map blockedConfirmedChangeResult(
+                        change = change,
+                        message = "Apply tool is unavailable: ${change.applyTool}",
+                    )
+                }
+
+                val requestedPath = change.applyArguments.string("path")
+                val allowed = availableTool.serverName == PROJECT_FILES_SERVER &&
+                    !availableTool.tool.readOnly &&
+                    availableTool.tool.name in CONFIRMED_PROJECT_MUTATING_TOOLS &&
+                    requestedPath == change.path
+
+                if (!allowed) {
+                    return@map blockedConfirmedChangeResult(
+                        change = change,
+                        message = "Confirmed change does not match an allowed local file mutation",
+                    )
+                }
+
+                executeSingleToolCall(
+                    call = AskToolCall(
+                        name = change.applyTool,
+                        arguments = change.applyArguments,
+                    ),
+                    availableTool = availableTool,
+                )
+            }
+    }
+
+    private fun blockedConfirmedChangeResult(
+        change: ProjectChangePreview,
+        message: String,
+    ): ExecutedToolResult {
+        return ExecutedToolResult(
+            toolName = change.applyTool,
+            arguments = change.applyArguments,
+            source = localProjectSource(
+                toolName = change.applyTool,
+                arguments = change.applyArguments,
+            ),
+            content = "Tool call blocked: $message",
+            payload = null,
+        )
+    }
+
     private fun blockedReadOnlyResult(
         call: AskToolCall,
         availableTool: AvailableMcpTool,
@@ -361,5 +424,11 @@ class McpProjectToolExecutor(
         const val GITHUB_SERVER = "github"
         const val PROJECT_FILES_SERVER = "projectFiles"
         const val MAX_TOOL_CALLS = 8
+        const val MAX_CONFIRMED_CHANGES = 8
+
+        val CONFIRMED_PROJECT_MUTATING_TOOLS = setOf(
+            "project_write_file",
+            "project_replace_in_file",
+        )
     }
 }

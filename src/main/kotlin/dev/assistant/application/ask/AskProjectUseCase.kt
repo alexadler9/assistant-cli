@@ -99,6 +99,88 @@ class AskProjectUseCase(
         )
     }
 
+    fun applyChangeProposal(
+        proposal: ProjectChangeProposal,
+    ): ProjectChangeApplyResult {
+        if (proposal.changes.isEmpty()) {
+            return ProjectChangeApplyResult(
+                allApplied = false,
+                items = emptyList(),
+                diff = "",
+                diffTruncated = false,
+            )
+        }
+
+        if (proposal.changes.any { it.diffTruncated }) {
+            return ProjectChangeApplyResult(
+                allApplied = false,
+                items = proposal.changes.map { change ->
+                    ProjectChangeApplyItem(
+                        path = change.path,
+                        applied = false,
+                        message = "Применение запрещено: preview diff был обрезан",
+                    )
+                },
+                diff = "",
+                diffTruncated = true,
+            )
+        }
+
+        val executionResults = toolExecutor.executeConfirmedChanges(proposal.changes)
+        val items = proposal.changes.mapIndexed { index, change ->
+            val result = executionResults.getOrNull(index)
+            val applied = result?.isSuccessfulMutation() == true
+
+            ProjectChangeApplyItem(
+                path = change.path,
+                applied = applied,
+                message = if (applied) null else result?.failureMessage() ?: "Изменение не было выполнено",
+            )
+        }
+
+        val appliedPaths = items
+            .filter { it.applied }
+            .map { it.path }
+
+        val diffResults = if (appliedPaths.isEmpty()) {
+            emptyList()
+        } else {
+            toolExecutor.execute(
+                appliedPaths.map { path ->
+                    AskToolCall(
+                        name = PROJECT_GIT_DIFF_TOOL,
+                        arguments = JsonObject(
+                            mapOf(
+                                "path" to JsonPrimitive(path),
+                                "maxChars" to JsonPrimitive(POST_APPLY_DIFF_MAX_CHARS),
+                            ),
+                        ),
+                    )
+                },
+            )
+        }
+
+        val diff = diffResults
+            .mapNotNull { result -> result.payload?.resultObject()?.string("diff") }
+            .filter { it.isNotBlank() }
+            .joinToString(separator = "\n")
+
+        val diffTruncated = diffResults.any { result ->
+            result.payload
+                ?.resultObject()
+                ?.get("truncated")
+                ?.jsonPrimitive
+                ?.booleanOrNull == true
+        }
+
+        return ProjectChangeApplyResult(
+            allApplied = items.isNotEmpty() && items.all { it.applied },
+            items = items,
+            diff = diff,
+            diffTruncated = diffTruncated,
+        )
+    }
+
     private fun loadReadOnlyTools(): List<McpTool> {
         return runCatching {
             toolExecutor.listTools()
@@ -327,7 +409,7 @@ class AskProjectUseCase(
                         fixedTaskIntent = fixedTaskIntent,
                         previewReady = previewReady,
                     ),
-                )
+                ),
             ),
             maxTokens = PLANNER_MAX_TOKENS,
         )
@@ -749,6 +831,29 @@ class AskProjectUseCase(
         )
     }
 
+    private fun ExecutedToolResult.isSuccessfulMutation(): Boolean {
+        val response = payload ?: return false
+        val result = response.resultObject() ?: return false
+        return response["ok"]
+            ?.jsonPrimitive
+            ?.booleanOrNull == true &&
+            result["written"]
+                ?.jsonPrimitive
+                ?.booleanOrNull == true
+    }
+
+    private fun ExecutedToolResult.failureMessage(): String? {
+        return payload
+            ?.get("message")
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?: content.takeIf { it.startsWith("Tool call failed:") || it.startsWith("Tool call blocked:") }
+    }
+
+    private fun JsonObject.resultObject(): JsonObject? {
+        return this["result"] as? JsonObject
+    }
+
     private fun JsonObject.string(name: String): String? {
         return (this[name] as? JsonPrimitive)?.contentOrNull
     }
@@ -804,10 +909,10 @@ class AskProjectUseCase(
     ): Boolean {
         return toolResults.any { result ->
             result.toolName in PREVIEW_TOOL_NAMES &&
-                    result.payload
-                        ?.get("ok")
-                        ?.jsonPrimitive
-                        ?.booleanOrNull == true
+                result.payload
+                    ?.get("ok")
+                    ?.jsonPrimitive
+                    ?.booleanOrNull == true
         }
     }
 
@@ -872,6 +977,9 @@ class AskProjectUseCase(
         const val PLANNER_MAX_TOKENS = 6_000
         const val PREVIEW_PLANNER_MAX_TOKENS = 7_000
         const val ANSWER_MAX_TOKENS = 2_400
+        const val POST_APPLY_DIFF_MAX_CHARS = 60_000
+
+        const val PROJECT_GIT_DIFF_TOOL = "project_git_diff"
 
         const val MAX_AGENT_STEPS = 8
         const val MAX_TOTAL_TOOL_CALLS = 12

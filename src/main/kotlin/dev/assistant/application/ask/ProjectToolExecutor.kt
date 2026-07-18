@@ -9,4 +9,8 @@ interface ProjectToolExecutor {
     fun execute(
         toolCalls: List<AskToolCall>,
     ): List<ExecutedToolResult>
+
+    fun executeConfirmedChanges(
+        changes: List<ProjectChangePreview>,
+    ): List<ExecutedToolResult>
 }
