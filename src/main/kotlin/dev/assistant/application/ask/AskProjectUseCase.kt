@@ -37,10 +37,23 @@ class AskProjectUseCase(
             availableTools = availableTools,
         )
 
-        val toolResults = if (decision.action == "call_tools") {
+        val relevantSearchResults = selectRelevantSearchResults(
+            searchResults = searchResults,
+            relevantChunkIds = decision.relevantChunkIds,
+        )
+
+        if (decision.action == ACTION_NO_RELEVANT_CONTEXT) {
+            return noRelevantContextResult()
+        }
+
+        val toolResults = if (decision.action == ACTION_CALL_TOOLS) {
             toolExecutor.execute(decision.toolCalls)
         } else {
             emptyList()
+        }
+
+        if (relevantSearchResults.isEmpty() && toolResults.isEmpty()) {
+            return noRelevantContextResult()
         }
 
         val rawAnswer = chatGateway.chat(
@@ -53,7 +66,7 @@ class AskProjectUseCase(
                     role = "user",
                     content = buildAnswerUserPrompt(
                         question = question,
-                        searchResults = searchResults,
+                        searchResults = relevantSearchResults,
                         toolResults = toolResults,
                     ),
                 ),
@@ -64,7 +77,7 @@ class AskProjectUseCase(
 
         val validatedSources = validateSources(
             parsedSources = parsed.sources,
-            searchResults = searchResults,
+            searchResults = relevantSearchResults,
             toolResults = toolResults,
         )
 
@@ -79,13 +92,6 @@ class AskProjectUseCase(
         searchResults: List<RagSearchResult>,
         availableTools: List<McpTool>,
     ): AskToolDecision {
-        if (availableTools.isEmpty()) {
-            return AskToolDecision(
-                action = "answer_with_context",
-                reason = "MCP tools are unavailable.",
-            )
-        }
-
         val rawDecision = chatGateway.chat(
             messages = listOf(
                 ChatMessage(
@@ -107,8 +113,9 @@ class AskProjectUseCase(
             toolDecisionParser.parse(rawDecision)
         }.getOrElse {
             AskToolDecision(
-                action = "answer_with_context",
-                reason = "Tool decision parsing failed, fallback to retrieved context",
+                action = ACTION_NO_RELEVANT_CONTEXT,
+                reason = "Tool decision parsing failed",
+                relevantChunkIds = emptyList(),
                 toolCalls = emptyList(),
             )
         }
@@ -123,9 +130,25 @@ class AskProjectUseCase(
             - RETRIEVED SNAPSHOT CONTEXT
             - AVAILABLE MCP TOOLS с description и inputSchema
     
-            Нужно выбрать источник данных:
-            - answer_with_context: когда retrieved snapshot context уже содержит достаточную и авторитетную информацию для ответа.
-            - call_tools: когда нужен внешний, актуальный или точный источник, который доступен через AVAILABLE MCP TOOLS.
+            Нужно выбрать одно действие:
+            - answer_with_context:
+              один или несколько retrieved chunks напрямую помогают ответить
+              на вопрос о проекте.
+            - call_tools:
+              для ответа нужен точный, полный, актуальный или внешний источник,
+              доступный через AVAILABLE MCP TOOLS.
+            - no_relevant_context:
+              вопрос не относится к проекту либо ни retrieved chunks,
+              ни доступные tools не позволяют обоснованно на него ответить.
+              
+            Правила выбора retrieved context:
+            - RETRIEVED SNAPSHOT CONTEXT содержит кандидатов, а не гарантированно релевантные источники.
+            - Выбирай только chunks, которые напрямую помогают ответить на USER QUESTION.
+            - Не выбирай chunk только потому, что он присутствует в top-K.
+            - Не выбирай chunk из-за случайного совпадения общих слов.
+            - Для выбранных chunks верни их точные chunkId в relevantChunkIds.
+            - Если подходящих chunks нет, relevantChunkIds должен быть пустым.
+            - Финальный ответ будет видеть только chunks из relevantChunkIds.
             
             Для задач с файлами проекта:
             - ориентируйся на descriptions и schemas доступных tools;
@@ -150,23 +173,35 @@ class AskProjectUseCase(
     
             Верни строго JSON без markdown.
     
-            Формат без вызова tools:
+            Формат ответа по RAG:
             {
               "action": "answer_with_context",
-              "reason": "почему retrieved snapshot context достаточно и авторитетен",
+              "reason": "почему выбранные chunks отвечают на вопрос",
+              "relevantChunkIds": [
+                "exact_chunk_id"
+              ],
               "toolCalls": []
             }
-    
-            Формат с вызовом tools:
+            
+            Формат при вызове tools:
             {
               "action": "call_tools",
-              "reason": "каких данных не хватает в snapshot context и почему выбранные tools подходят",
+              "reason": "почему нужен точный или внешний источник",
+              "relevantChunkIds": [],
               "toolCalls": [
                 {
                   "name": "tool_name_from_available_tools",
                   "arguments": {}
                 }
               ]
+            }
+            
+            Нет контекста:
+            {
+              "action": "no_relevant_context",
+              "reason": "почему вопрос не поддерживается контекстом проекта",
+              "relevantChunkIds": [],
+              "toolCalls": []
             }
         """.trimIndent()
     }
@@ -176,14 +211,18 @@ class AskProjectUseCase(
         searchResults: List<RagSearchResult>,
         availableTools: List<McpTool>,
     ): String {
-        val toolsText = availableTools.joinToString(separator = "\n\n") { tool ->
-            """
-            TOOL
-            name: ${tool.name}
-            description: ${tool.description ?: "no description"}
-            inputSchema:
-            ${tool.inputSchema ?: "{}"}
-            """.trimIndent()
+        val toolsText = if (availableTools.isEmpty()) {
+            "No available MCP tools."
+        } else {
+            availableTools.joinToString(separator = "\n\n") { tool ->
+                """
+                TOOL
+                name: ${tool.name}
+                description: ${tool.description ?: "no description"}
+                inputSchema:
+                ${tool.inputSchema ?: "{}"}
+                """.trimIndent()
+            }
         }
 
         val ragPreview = if (searchResults.isEmpty()) {
@@ -228,6 +267,19 @@ class AskProjectUseCase(
             Отвечай только на основе:
             - RETRIEVED SNAPSHOT CONTEXT CHUNKS
             - MCP TOOL RESULTS
+            
+            RETRIEVED SNAPSHOT CONTEXT CHUNKS уже прошли отдельный этап
+            проверки релевантности. Не используй знания о проекте,
+            которых нет в этих chunks или MCP results.
+
+            Добавляй в sources только те источники, которые действительно
+            использованы для утверждений в answer.
+
+            Если источник присутствует во входных данных, но не использован
+            в ответе, не добавляй его в sources.
+
+            Если входные данные не позволяют ответить, скажи, что релевантного
+            контекста недостаточно, и верни пустой sources.
     
             Не выдумывай факты о проекте.
             Если данных недостаточно, честно скажи, чего не хватает.
@@ -368,23 +420,7 @@ class AskProjectUseCase(
             }
         }
 
-        val fallbackSources = normalizedParsedSources.ifEmpty {
-            toolResults.map { it.source } +
-                    searchResults.take(3).map { result ->
-                        val chunk = result.indexedChunk.chunk
-
-                        sourceLinkBuilder.fileSource(
-                            path = chunk.sourcePath,
-                            ref = sourceRef,
-                            startLine = chunk.startLine,
-                            endLine = chunk.endLine,
-                            type = "rag",
-                            chunkId = chunk.id,
-                        )
-                    }
-        }
-
-        return fallbackSources.distinctBy { source ->
+        return normalizedParsedSources.distinctBy { source ->
             listOf(
                 source.type,
                 source.path,
@@ -410,5 +446,33 @@ class AskProjectUseCase(
             startLine != null -> startLine.toString()
             else -> "unknown"
         }
+    }
+
+    private fun selectRelevantSearchResults(
+        searchResults: List<RagSearchResult>,
+        relevantChunkIds: List<String>,
+    ): List<RagSearchResult> {
+        if (relevantChunkIds.isEmpty()) {
+            return emptyList()
+        }
+
+        val allowedChunkIds = relevantChunkIds.toSet()
+
+        return searchResults.filter { result ->
+            result.indexedChunk.chunk.id in allowedChunkIds
+        }
+    }
+
+    private fun noRelevantContextResult(): AskProjectResult {
+        return AskProjectResult(
+            answer = "Для этого вопроса не найден релевантный контекст в проекте",
+            sources = emptyList(),
+        )
+    }
+
+    private companion object {
+
+        const val ACTION_CALL_TOOLS = "call_tools"
+        const val ACTION_NO_RELEVANT_CONTEXT = "no_relevant_context"
     }
 }
