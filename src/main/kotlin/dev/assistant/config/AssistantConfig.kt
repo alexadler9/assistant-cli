@@ -6,6 +6,7 @@ import java.nio.file.Path
 @Serializable
 data class AssistantConfigFile(
     val repository: RepositoryConfig,
+    val localProject: LocalProjectConfig? = null,
     val mcp: McpConfig,
     val storage: StorageConfig = StorageConfig(),
     val sync: SyncConfig = SyncConfig(),
@@ -21,6 +22,11 @@ data class RepositoryConfig(
     val ref: String = "main",
     val include: List<String> = emptyList(),
     val exclude: List<String> = emptyList(),
+)
+
+@Serializable
+data class LocalProjectConfig(
+    val path: String,
 )
 
 @Serializable
@@ -66,6 +72,7 @@ data class EmbeddingsConfig(
 data class AppConfig(
     val configPath: Path,
     val repository: RepositoryConfig,
+    val localProjectPath: Path?,
     val mcp: McpConfig,
     val storagePath: Path,
     val sync: SyncConfig,

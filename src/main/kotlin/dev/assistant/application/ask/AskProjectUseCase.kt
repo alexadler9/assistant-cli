@@ -18,17 +18,17 @@ class AskProjectUseCase(
     fun ask(question: String): AskProjectResult {
         val searchResults = ragSearcher.search(question)
 
-        if (searchResults.isEmpty()) {
-            return AskProjectResult(
-                answer = "Не знаю: RAG-индекс пуст или не найден подходящий контекст. Сначала запусти /sync",
-                sources = emptyList(),
-            )
-        }
-
         val availableTools = runCatching {
             toolExecutor.listTools()
         }.getOrElse {
             emptyList()
+        }
+
+        if (searchResults.isEmpty() && availableTools.isEmpty()) {
+            return AskProjectResult(
+                answer = "Не удалось получить контекст: RAG-индекс отсутствует или пуст, а MCP tools недоступны",
+                sources = emptyList(),
+            )
         }
 
         val decision = decideToolUsage(
@@ -126,6 +126,13 @@ class AskProjectUseCase(
             Нужно выбрать источник данных:
             - answer_with_context: когда retrieved snapshot context уже содержит достаточную и авторитетную информацию для ответа.
             - call_tools: когда нужен внешний, актуальный или точный источник, который доступен через AVAILABLE MCP TOOLS.
+            
+            Для задач с файлами проекта:
+            - ориентируйся на descriptions и schemas доступных tools;
+            - не используй semantic retrieval / RAG как единственный источник истины для задач вида "найди все места", потому что он возвращает релевантные фрагменты, но не гарантирует полноту;
+            - после точного поиска прочитай релевантные найденные файлы, если нужно объяснить смысл найденных мест;
+            - если пользователь просит создать или изменить файл, сначала собери контекст из релевантных файлов, затем подготовь изменение через доступный инструмент записи/замены файла;
+            - если изменение файла нетривиальное, сначала получи diff или итоговое содержимое и объясни, что будет изменено.
     
             Важное правило про авторитетность источников:
             - RETRIEVED SNAPSHOT CONTEXT — это найденные фрагменты кода и документации из локального индекса.
@@ -139,7 +146,7 @@ class AskProjectUseCase(
             - Не придумывай capabilities, которых нет в description/inputSchema.
             - Arguments формируй только по inputSchema выбранного tool-а.
             - Не вызывай tools "на всякий случай".
-            - Максимум 3 tool calls.
+            - Максимум 8 tool calls.
     
             Верни строго JSON без markdown.
     
@@ -179,23 +186,27 @@ class AskProjectUseCase(
             """.trimIndent()
         }
 
-        val ragPreview = searchResults.take(5).joinToString(separator = "\n\n") { result ->
-            val chunk = result.indexedChunk.chunk
-            val lines = if (chunk.startLine != null && chunk.endLine != null) {
-                "${chunk.startLine}-${chunk.endLine}"
-            } else {
-                "unknown"
-            }
+        val ragPreview = if (searchResults.isEmpty()) {
+            "No retrieved snapshot context"
+        } else {
+            searchResults.take(5).joinToString(separator = "\n\n") { result ->
+                val chunk = result.indexedChunk.chunk
+                val lines = if (chunk.startLine != null && chunk.endLine != null) {
+                    "${chunk.startLine}-${chunk.endLine}"
+                } else {
+                    "unknown"
+                }
 
-            """
-            RETRIEVED SNAPSHOT CHUNK
-            chunkId: ${chunk.id}
-            path: ${chunk.sourcePath}
-            lines: $lines
-            score: ${"%.4f".format(result.score)}
-            textPreview:
-            ${chunk.text.take(700)}
-            """.trimIndent()
+                """
+                RETRIEVED SNAPSHOT CHUNK
+                chunkId: ${chunk.id}
+                path: ${chunk.sourcePath}
+                lines: $lines
+                score: ${"%.4f".format(result.score)}
+                textPreview:
+                ${chunk.text.take(700)}
+                """.trimIndent()
+            }
         }
 
         return """
@@ -258,28 +269,32 @@ class AskProjectUseCase(
         searchResults: List<RagSearchResult>,
         toolResults: List<ExecutedToolResult>,
     ): String {
-        val ragContext = searchResults.joinToString(separator = "\n\n") { result ->
-            val chunk = result.indexedChunk.chunk
-            val source = sourceLinkBuilder.fileSource(
-                path = chunk.sourcePath,
-                ref = sourceRef(searchResults),
-                startLine = chunk.startLine,
-                endLine = chunk.endLine,
-                type = "rag",
-                chunkId = chunk.id,
-            )
+        val ragContext = if (searchResults.isEmpty()) {
+            "No retrieved context chunks"
+        } else {
+            searchResults.joinToString(separator = "\n\n") { result ->
+                val chunk = result.indexedChunk.chunk
+                val source = sourceLinkBuilder.fileSource(
+                    path = chunk.sourcePath,
+                    ref = sourceRef(searchResults),
+                    startLine = chunk.startLine,
+                    endLine = chunk.endLine,
+                    type = "rag",
+                    chunkId = chunk.id,
+                )
 
-            """
-            RETRIEVED CONTEXT CHUNK
-            chunkId: ${chunk.id}
-            path: ${chunk.sourcePath}
-            lines: ${formatLines(chunk.startLine, chunk.endLine)}
-            sourceTitle: ${source.title ?: chunk.sourcePath}
-            sourceUrl: ${source.url ?: "unknown"}
-            score: ${"%.4f".format(result.score)}
-            text:
-            ${chunk.text}
-            """.trimIndent()
+                """
+                RETRIEVED CONTEXT CHUNK
+                chunkId: ${chunk.id}
+                path: ${chunk.sourcePath}
+                lines: ${formatLines(chunk.startLine, chunk.endLine)}
+                sourceTitle: ${source.title ?: chunk.sourcePath}
+                sourceUrl: ${source.url ?: "unknown"}
+                score: ${"%.4f".format(result.score)}
+                text:
+                ${chunk.text}
+                """.trimIndent()
+            }
         }
 
         val toolContext = if (toolResults.isEmpty()) {

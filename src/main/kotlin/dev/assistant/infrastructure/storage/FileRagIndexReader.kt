@@ -15,10 +15,15 @@ class FileRagIndexReader(
 ) {
 
     fun read(): RagIndex {
+        return readOrNull()
+            ?: error("RAG index not found: ${indexPath()}. Run /sync first.")
+    }
+
+    fun readOrNull(): RagIndex? {
         val path = indexPath()
 
         if (!path.exists()) {
-            error("RAG index not found: $path. Run /sync first.")
+            return null
         }
 
         return json.decodeFromString<RagIndex>(

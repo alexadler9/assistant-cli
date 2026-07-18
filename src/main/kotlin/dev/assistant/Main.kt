@@ -139,6 +139,7 @@ fun main(args: Array<String>) {
             println("Config: ${config.configPath}")
             println("Repository: ${config.repository.provider}:${config.repository.owner}/${config.repository.name}")
             println("Ref: ${config.repository.ref}")
+            println("Local project: ${config.localProjectPath ?: "not configured"}")
             println("Storage: ${config.storagePath}")
             println("MCP servers: ${config.mcp.servers.keys.joinToString()}")
             println("LLM: ${config.llm.provider} / ${config.llm.model}")

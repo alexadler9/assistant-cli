@@ -37,9 +37,21 @@ class AssistantConfigLoader(
         val baseDir = absoluteConfigPath.parent
             ?: Path.of(".").absolute().normalize()
 
+        val localProjectPath = configFile.localProject?.path?.let { rawPath ->
+            resolvePath(
+                baseDir = baseDir,
+                rawPath = rawPath,
+            )
+        }
+
         val storagePath = resolvePath(
             baseDir = baseDir,
             rawPath = configFile.storage.path,
+        )
+
+        val mcpConfig = resolveMcpConfig(
+            mcpConfig = configFile.mcp,
+            localProjectPath = localProjectPath,
         )
 
         Files.createDirectories(storagePath)
@@ -49,7 +61,8 @@ class AssistantConfigLoader(
         return AppConfig(
             configPath = absoluteConfigPath,
             repository = configFile.repository,
-            mcp = configFile.mcp,
+            localProjectPath = localProjectPath,
+            mcp = mcpConfig,
             storagePath = storagePath,
             sync = configFile.sync,
             llm = configFile.llm,
@@ -118,5 +131,30 @@ class AssistantConfigLoader(
         } else {
             baseDir.resolve(path).normalize()
         }
+    }
+
+    private fun resolveMcpConfig(
+        mcpConfig: McpConfig,
+        localProjectPath: Path?,
+    ): McpConfig {
+        if (localProjectPath == null) {
+            return mcpConfig
+        }
+
+        val resolvedServers = mcpConfig.servers.mapValues { (serverName, serverConfig) ->
+            if (serverName != "projectFiles") {
+                serverConfig
+            } else {
+                serverConfig.copy(
+                    env = serverConfig.env + mapOf(
+                        "PROJECT_ROOT" to localProjectPath.toString(),
+                    ),
+                )
+            }
+        }
+
+        return mcpConfig.copy(
+            servers = resolvedServers,
+        )
     }
 }

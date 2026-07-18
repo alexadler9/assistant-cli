@@ -62,7 +62,7 @@ class InteractiveShell(
                 }
 
                 else -> {
-                    println("Неизвестная команда. Введите /commands")
+                    handleAsk(input)
                 }
             }
         }
@@ -72,6 +72,7 @@ class InteractiveShell(
         println(
             """
             Доступные команды:
+              <текст задачи>    Задать задачу ассистенту
               /ask <вопрос>     Задать вопрос о целевом проекте
               /config           Показать загруженную конфигурацию
               /status           Проверить конфиг, токены, storage и MCP-настройки
@@ -86,6 +87,7 @@ class InteractiveShell(
         println("Config: ${config.configPath}")
         println("Repository: ${config.repository.provider}:${config.repository.owner}/${config.repository.name}")
         println("Ref: ${config.repository.ref}")
+        println("Local project: ${config.localProjectPath ?: "not configured"}")
         println("Storage: ${config.storagePath}")
         println("Sync mode: ${config.sync.mode}")
         println("MCP servers: ${config.mcp.servers.keys.joinToString()}")

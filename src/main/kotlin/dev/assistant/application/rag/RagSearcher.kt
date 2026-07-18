@@ -12,7 +12,8 @@ class RagSearcher(
 ) {
 
     fun search(query: String): List<RagSearchResult> {
-        val index = indexReader.read()
+        val index = indexReader.readOrNull()
+            ?: return emptyList()
 
         if (index.chunks.isEmpty()) {
             return emptyList()

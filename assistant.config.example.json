@@ -22,6 +22,9 @@
       "out/**"
     ]
   },
+  "localProject": {
+    "path": "..."
+  },
   "mcp": {
     "servers": {
       "github": {
@@ -33,6 +36,13 @@
         "env": {
           "GITHUB_TOKEN": "${env:GITHUB_TOKEN}"
         }
+      },
+      "projectFiles": {
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+          "tools/project-files-mcp-server/src/server.mjs"
+        ]
       }
     }
   },
