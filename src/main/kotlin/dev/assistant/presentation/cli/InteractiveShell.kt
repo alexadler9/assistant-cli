@@ -141,12 +141,10 @@ class InteractiveShell(
             println("Ответ:")
             println(result.answer)
 
-            println()
-            println("Источники:")
+            if (result.sources.isNotEmpty()) {
+                println()
+                println("Источники:")
 
-            if (result.sources.isEmpty()) {
-                println("- none")
-            } else {
                 result.sources.forEach { source ->
                     println("- ${formatSource(source)}")
                 }
