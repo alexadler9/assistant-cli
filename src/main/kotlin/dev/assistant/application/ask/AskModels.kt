@@ -28,7 +28,7 @@ data class AskProjectResult(
 
 @Serializable
 data class AskToolDecision(
-    val action: String = "answer_with_context",
+    val action: String = "no_relevant_context",
     val reason: String? = null,
     val relevantChunkIds: List<String> = emptyList(),
     val toolCalls: List<AskToolCall> = emptyList(),

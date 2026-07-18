@@ -5,6 +5,7 @@ import dev.assistant.config.McpServerConfig
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -86,10 +87,17 @@ class StdioMcpClient(
             ?.map { toolElement ->
                 val tool = toolElement.jsonObject
 
+                val annotations = tool["annotations"] as? JsonObject
+
                 McpTool(
                     name = tool["name"]?.jsonPrimitive?.content ?: "unknown",
                     description = tool["description"]?.jsonPrimitive?.contentOrNull,
                     inputSchema = tool["inputSchema"] as? JsonObject,
+                    readOnly = annotations
+                        ?.get("readOnlyHint")
+                        ?.jsonPrimitive
+                        ?.booleanOrNull
+                        ?: false,
                 )
             }
             .orEmpty()

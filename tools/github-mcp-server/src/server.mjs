@@ -8,6 +8,7 @@ const tools = [
   {
     name: "github_get_repository",
     description: "Get GitHub repository metadata.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -16,6 +17,7 @@ const tools = [
   {
     name: "github_get_branch",
     description: "Get GitHub branch metadata.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -25,6 +27,7 @@ const tools = [
   {
     name: "github_list_files",
     description: "List repository files for a ref using GitHub git tree API.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -34,6 +37,7 @@ const tools = [
   {
     name: "github_get_file",
     description: "Read one repository file content at a ref.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -45,6 +49,7 @@ const tools = [
   {
     name: "github_get_pull_request",
     description: "Get pull request metadata.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -54,6 +59,7 @@ const tools = [
   {
     name: "github_get_pull_request_files",
     description: "List files changed in a pull request.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -63,6 +69,7 @@ const tools = [
   {
     name: "github_get_pull_request_diff",
     description: "Get pull request unified diff.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -72,6 +79,7 @@ const tools = [
   {
     name: "github_create_pull_request_comment",
     description: "Create a conversation comment on a pull request. This uses GitHub issue comments API because pull requests are issues.",
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -82,6 +90,7 @@ const tools = [
   {
     name: "github_get_issue",
     description: "Get GitHub issue metadata. Use this as a support ticket context.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -91,6 +100,7 @@ const tools = [
   {
     name: "github_get_issue_comments",
     description: "Get comments for a GitHub issue. Use this as support dialogue history.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),
@@ -100,6 +110,7 @@ const tools = [
   {
     name: "github_create_issue_comment",
     description: "Create a Markdown comment on a GitHub issue.",
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: objectSchema({
       owner: stringSchema("Repository owner."),
       repo: stringSchema("Repository name."),

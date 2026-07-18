@@ -60,6 +60,7 @@ const tools = [
   {
     name: "project_list_files",
     description: "List text-like project files under the configured project root. Skips build, .git, .assistant, .env and other unsafe/generated paths.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       directory: stringSchema("Optional directory relative to project root."),
       maxResults: numberSchema("Optional maximum number of files to return."),
@@ -68,6 +69,7 @@ const tools = [
   {
     name: "project_search_text",
     description: "Search literal text across project files. Use this for exact usage search of a component, command, API, class, or string.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       query: stringSchema("Literal text to search for."),
       directory: stringSchema("Optional directory relative to project root."),
@@ -79,6 +81,7 @@ const tools = [
   {
     name: "project_read_file",
     description: "Read one project file by path relative to project root.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       path: stringSchema("File path relative to project root."),
       maxChars: numberSchema("Optional maximum content length."),
@@ -87,6 +90,7 @@ const tools = [
   {
     name: "project_write_file",
     description: "Create or overwrite one project file. Use only after the assistant has decided the file change is intended.",
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: objectSchema({
       path: stringSchema("File path relative to project root."),
       content: stringSchema("New complete file content."),
@@ -95,6 +99,7 @@ const tools = [
   {
     name: "project_replace_in_file",
     description: "Replace exact text in one project file. Safer than rewriting a whole file when changing a small known block.",
+    annotations: { readOnlyHint: false, destructiveHint: true },
     inputSchema: objectSchema({
       path: stringSchema("File path relative to project root."),
       oldText: stringSchema("Exact text to replace."),
@@ -105,6 +110,7 @@ const tools = [
   {
     name: "project_git_diff",
     description: "Return current git diff for the whole project or a specific project file.",
+    annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: objectSchema({
       path: stringSchema("Optional file path relative to project root."),
       maxChars: numberSchema("Optional maximum diff length."),
@@ -309,6 +315,7 @@ async function handleTool(name, args) {
         projectRoot: PROJECT_ROOT,
         directory,
         count: files.length,
+        truncated: files.length >= maxResults,
         files: files.map((file) => ({
           path: toProjectPath(file),
           sizeBytes: fs.statSync(file).size,
@@ -362,6 +369,7 @@ async function handleTool(name, args) {
         query,
         caseSensitive,
         count: matches.length,
+        truncated: matches.length >= maxResults,
         matches,
       };
     }

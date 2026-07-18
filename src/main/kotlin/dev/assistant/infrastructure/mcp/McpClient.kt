@@ -18,4 +18,5 @@ data class McpTool(
     val name: String,
     val description: String?,
     val inputSchema: JsonObject?,
+    val readOnly: Boolean = false,
 )

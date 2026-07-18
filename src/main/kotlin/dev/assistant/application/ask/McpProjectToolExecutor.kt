@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 class McpProjectToolExecutor(
@@ -45,11 +46,34 @@ class McpProjectToolExecutor(
                 val availableTool = toolsByName[call.name]
                     ?: return@mapNotNull null
 
+                if (!availableTool.tool.readOnly) {
+                    return@mapNotNull blockedReadOnlyResult(
+                        call = call,
+                        availableTool = availableTool,
+                    )
+                }
+
                 executeSingleToolCall(
                     call = call,
                     availableTool = availableTool,
                 )
             }
+    }
+
+    private fun blockedReadOnlyResult(
+        call: AskToolCall,
+        availableTool: AvailableMcpTool,
+    ): ExecutedToolResult {
+        return ExecutedToolResult(
+            toolName = availableTool.tool.name,
+            arguments = call.arguments,
+            source = sourceFor(
+                serverName = availableTool.serverName,
+                toolName = availableTool.tool.name,
+                arguments = call.arguments,
+            ),
+            content = "Tool call blocked: mutating tools are not allowed in the read-only agent loop",
+        )
     }
 
     private fun executeSingleToolCall(
@@ -58,6 +82,7 @@ class McpProjectToolExecutor(
     ): ExecutedToolResult {
         val guardedArguments = applyGuards(
             serverName = availableTool.serverName,
+            toolName = availableTool.tool.name,
             arguments = call.arguments,
             inputSchema = availableTool.tool.inputSchema,
         )
@@ -121,6 +146,7 @@ class McpProjectToolExecutor(
 
     private fun applyGuards(
         serverName: String,
+        toolName: String,
         arguments: JsonObject,
         inputSchema: JsonObject?,
     ): JsonObject {
@@ -130,8 +156,60 @@ class McpProjectToolExecutor(
                 inputSchema = inputSchema,
             )
 
+            PROJECT_FILES_SERVER -> applyProjectFilesGuard(
+                toolName = toolName,
+                arguments = arguments,
+                inputSchema = inputSchema,
+            )
+
             else -> arguments
         }
+    }
+
+    private fun applyProjectFilesGuard(
+        toolName: String,
+        arguments: JsonObject,
+        inputSchema: JsonObject?,
+    ): JsonObject {
+        val properties = inputSchema
+            ?.get("properties") as? JsonObject
+            ?: JsonObject(emptyMap())
+
+        val guarded = arguments.toMutableMap()
+
+        fun clampInt(name: String, default: Int, maximum: Int) {
+            if (!properties.containsKey(name) && !guarded.containsKey(name)) {
+                return
+            }
+
+            val requested = guarded[name]
+                ?.jsonPrimitive
+                ?.intOrNull
+                ?: default
+
+            guarded[name] = JsonPrimitive(requested.coerceIn(1, maximum))
+        }
+
+        when (toolName) {
+            "project_list_files" -> {
+                clampInt(name = "maxResults", default = 300, maximum = 500)
+            }
+
+            "project_search_text" -> {
+                clampInt(name = "maxResults", default = 200, maximum = 500)
+                clampInt(name = "contextLines", default = 1, maximum = 3)
+            }
+
+            "project_read_file" -> {
+                clampInt(name = "maxChars", default = 30_000, maximum = 40_000)
+            }
+
+            "project_git_diff" -> {
+                clampInt(name = "maxChars", default = 40_000, maximum = 60_000)
+            }
+        }
+
+        return JsonObject(guarded)
     }
 
     private fun applyGitHubRepositoryGuard(
