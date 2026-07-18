@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 const SERVER_NAME = "assistant-project-files-mcp-server";
-const SERVER_VERSION = "1.2.0";
+const SERVER_VERSION = "1.3.0";
 
 const PROJECT_ROOT = resolveProjectRoot();
 
@@ -122,6 +122,7 @@ const tools = [
       content: stringSchema("New complete file content."),
       expectedTargetExists: booleanSchema("Expected file existence captured during preview."),
       expectedOriginalSha256: stringSchema("Expected SHA-256 of the original file when it existed during preview."),
+      validateOnly: booleanSchema("Optional preflight flag. When true, validate the operation without writing."),
     }, ["path", "content", "expectedTargetExists"]),
   },
   {
@@ -135,6 +136,7 @@ const tools = [
       replaceAll: booleanSchema("Optional flag. If true, replace all occurrences. Default is false."),
       expectedTargetExists: booleanSchema("Expected file existence captured during preview."),
       expectedOriginalSha256: stringSchema("Expected SHA-256 of the original file captured during preview."),
+      validateOnly: booleanSchema("Optional preflight flag. When true, validate the operation without writing."),
     }, ["path", "oldText", "newText", "expectedTargetExists", "expectedOriginalSha256"]),
   },
   {
@@ -427,6 +429,88 @@ function makeOperationId(applyTool, applyArguments, originalSha256) {
   return sha256(JSON.stringify({ applyTool, applyArguments, originalSha256 }));
 }
 
+
+function validateWriteFileArguments(args) {
+  const relativePath = requireString(args, "path");
+  const content = requireString(args, "content");
+  const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
+  const expectedOriginalSha256 = optionalString(args, "expectedOriginalSha256");
+  const absolutePath = resolveSafePath(relativePath);
+
+  requireChangeContent(content, "content");
+
+  if (!isProbablyTextFile(absolutePath)) {
+    throw new Error(`File does not look like a supported text file: ${relativePath}`);
+  }
+
+  verifyExpectedFileState(
+    absolutePath,
+    relativePath,
+    expectedTargetExists,
+    expectedOriginalSha256,
+  );
+
+  return {
+    relativePath,
+    content,
+    absolutePath,
+  };
+}
+
+function validateReplaceFileArguments(args) {
+  const relativePath = requireString(args, "path");
+  const oldText = requireString(args, "oldText");
+  const newText = requireString(args, "newText");
+  const replaceAll = optionalBoolean(args, "replaceAll", false);
+  const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
+  const expectedOriginalSha256 = requireString(args, "expectedOriginalSha256");
+  const absolutePath = resolveSafePath(relativePath);
+
+  requireChangeContent(oldText, "oldText");
+  requireChangeContent(newText, "newText");
+
+  verifyExpectedFileState(
+    absolutePath,
+    relativePath,
+    expectedTargetExists,
+    expectedOriginalSha256,
+  );
+
+  const stat = fs.statSync(absolutePath);
+  if (!stat.isFile()) {
+    throw new Error(`Path is not a file: ${relativePath}`);
+  }
+  if (!isProbablyTextFile(absolutePath)) {
+    throw new Error(`File does not look like a supported text file: ${relativePath}`);
+  }
+
+  const original = fs.readFileSync(absolutePath, "utf8");
+  const firstIndex = original.indexOf(oldText);
+
+  if (firstIndex === -1) {
+    throw new Error(`Text to replace was not found in ${relativePath}`);
+  }
+
+  let updated;
+  let replacements;
+
+  if (replaceAll) {
+    const parts = original.split(oldText);
+    replacements = parts.length - 1;
+    updated = parts.join(newText);
+  } else {
+    replacements = 1;
+    updated = original.slice(0, firstIndex) + newText + original.slice(firstIndex + oldText.length);
+  }
+
+  return {
+    relativePath,
+    absolutePath,
+    updated,
+    replacements,
+  };
+}
+
 async function handleTool(name, args) {
   switch (name) {
     case "project_list_files": {
@@ -657,76 +741,55 @@ async function handleTool(name, args) {
     }
 
     case "project_write_file": {
-      const relativePath = requireString(args, "path");
-      const content = requireString(args, "content");
-      const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
-      const expectedOriginalSha256 = optionalString(args, "expectedOriginalSha256");
-      const absolutePath = resolveSafePath(relativePath);
+      const validateOnly = optionalBoolean(args, "validateOnly", false);
+      const validated = validateWriteFileArguments(args);
 
-      verifyExpectedFileState(
-        absolutePath,
-        relativePath,
-        expectedTargetExists,
-        expectedOriginalSha256,
-      );
+      if (validateOnly) {
+        return {
+          projectRoot: PROJECT_ROOT,
+          path: toProjectPath(validated.absolutePath),
+          valid: true,
+          validationOnly: true,
+          written: false,
+        };
+      }
 
-      fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
-      fs.writeFileSync(absolutePath, content, "utf8");
+      fs.mkdirSync(path.dirname(validated.absolutePath), { recursive: true });
+      fs.writeFileSync(validated.absolutePath, validated.content, "utf8");
 
       return {
         projectRoot: PROJECT_ROOT,
-        path: toProjectPath(absolutePath),
-        sizeChars: content.length,
+        path: toProjectPath(validated.absolutePath),
+        sizeChars: validated.content.length,
+        valid: true,
+        validationOnly: false,
         written: true,
       };
     }
 
     case "project_replace_in_file": {
-      const relativePath = requireString(args, "path");
-      const oldText = requireString(args, "oldText");
-      const newText = requireString(args, "newText");
-      const replaceAll = optionalBoolean(args, "replaceAll", false);
-      const expectedTargetExists = requireBoolean(args, "expectedTargetExists");
-      const expectedOriginalSha256 = requireString(args, "expectedOriginalSha256");
-      const absolutePath = resolveSafePath(relativePath);
+      const validateOnly = optionalBoolean(args, "validateOnly", false);
+      const validated = validateReplaceFileArguments(args);
 
-      verifyExpectedFileState(
-        absolutePath,
-        relativePath,
-        expectedTargetExists,
-        expectedOriginalSha256,
-      );
-
-      const stat = fs.statSync(absolutePath);
-      if (!stat.isFile()) {
-        throw new Error(`Path is not a file: ${relativePath}`);
+      if (validateOnly) {
+        return {
+          projectRoot: PROJECT_ROOT,
+          path: toProjectPath(validated.absolutePath),
+          replacements: validated.replacements,
+          valid: true,
+          validationOnly: true,
+          written: false,
+        };
       }
 
-      const original = fs.readFileSync(absolutePath, "utf8");
-      const firstIndex = original.indexOf(oldText);
-
-      if (firstIndex === -1) {
-        throw new Error(`Text to replace was not found in ${relativePath}`);
-      }
-
-      let updated;
-      let replacements;
-
-      if (replaceAll) {
-        const parts = original.split(oldText);
-        replacements = parts.length - 1;
-        updated = parts.join(newText);
-      } else {
-        replacements = 1;
-        updated = original.slice(0, firstIndex) + newText + original.slice(firstIndex + oldText.length);
-      }
-
-      fs.writeFileSync(absolutePath, updated, "utf8");
+      fs.writeFileSync(validated.absolutePath, validated.updated, "utf8");
 
       return {
         projectRoot: PROJECT_ROOT,
-        path: toProjectPath(absolutePath),
-        replacements,
+        path: toProjectPath(validated.absolutePath),
+        replacements: validated.replacements,
+        valid: true,
+        validationOnly: false,
         written: true,
       };
     }

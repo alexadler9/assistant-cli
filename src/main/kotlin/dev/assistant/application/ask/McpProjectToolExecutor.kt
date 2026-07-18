@@ -7,8 +7,10 @@ import dev.assistant.infrastructure.mcp.McpTool
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 class McpProjectToolExecutor(
@@ -67,45 +69,143 @@ class McpProjectToolExecutor(
             return emptyList()
         }
 
+        if (changes.size > MAX_CONFIRMED_CHANGES) {
+            return changes.map { change ->
+                blockedConfirmedChangeResult(
+                    change = change,
+                    message = "Слишком много подтверждённых изменений: ${changes.size}, максимум — $MAX_CONFIRMED_CHANGES",
+                )
+            }
+        }
+
+        val duplicatePaths = changes
+            .groupingBy { it.path }
+            .eachCount()
+            .filterValues { count -> count > 1 }
+            .keys
+
+        if (duplicatePaths.isNotEmpty()) {
+            val paths = duplicatePaths.sorted().joinToString()
+            return changes.map { change ->
+                blockedConfirmedChangeResult(
+                    change = change,
+                    message = "Предложение содержит несколько операций для одного пути: $paths",
+                )
+            }
+        }
+
         val toolsByName = loadToolsByServer()
             .values
             .flatten()
             .associateBy { it.tool.name }
 
-        return changes
-            .take(MAX_CONFIRMED_CHANGES)
-            .map { change ->
-                val availableTool = toolsByName[change.applyTool]
+        val preparedChanges = changes.map { change ->
+            val availableTool = toolsByName[change.applyTool]
+            val validationError = validateConfirmedChange(
+                change = change,
+                availableTool = availableTool,
+            )
 
-                if (availableTool == null) {
-                    return@map blockedConfirmedChangeResult(
-                        change = change,
-                        message = "Apply tool is unavailable: ${change.applyTool}",
-                    )
-                }
+            PreparedConfirmedChange(
+                change = change,
+                availableTool = availableTool,
+                validationError = validationError,
+            )
+        }
 
-                val requestedPath = change.applyArguments.string("path")
-                val allowed = availableTool.serverName == PROJECT_FILES_SERVER &&
-                    !availableTool.tool.readOnly &&
-                    availableTool.tool.name in CONFIRMED_PROJECT_MUTATING_TOOLS &&
-                    requestedPath == change.path
-
-                if (!allowed) {
-                    return@map blockedConfirmedChangeResult(
-                        change = change,
-                        message = "Confirmed change does not match an allowed local file mutation",
-                    )
-                }
-
-                executeSingleToolCall(
-                    call = AskToolCall(
-                        name = change.applyTool,
-                        arguments = change.applyArguments,
-                    ),
-                    availableTool = availableTool,
+        val contractErrors = preparedChanges.filter { it.validationError != null }
+        if (contractErrors.isNotEmpty()) {
+            return preparedChanges.map { prepared ->
+                blockedConfirmedChangeResult(
+                    change = prepared.change,
+                    message = prepared.validationError
+                        ?: "Набор содержит другую недопустимую операцию",
                 )
             }
+        }
+
+        // Сначала проверяем весь набор без записи, чтобы предсказуемая ошибка
+        // в одном файле не привела к частичному применению предыдущих файлов.
+        val preflightResults = preparedChanges.map { prepared ->
+            executeSingleToolCall(
+                call = AskToolCall(
+                    name = prepared.change.applyTool,
+                    arguments = JsonObject(
+                        prepared.change.applyArguments + (
+                            VALIDATE_ONLY_ARGUMENT to JsonPrimitive(true)
+                        ),
+                    ),
+                ),
+                availableTool = requireNotNull(prepared.availableTool),
+            )
+        }
+
+        val failedPreflightIndexes = preflightResults
+            .mapIndexedNotNull { index, result ->
+                index.takeUnless { result.isSuccessfulPreflight() }
+            }
+            .toSet()
+
+        if (failedPreflightIndexes.isNotEmpty()) {
+            return preparedChanges.mapIndexed { index, prepared ->
+                if (index in failedPreflightIndexes) {
+                    preflightResults[index]
+                } else {
+                    blockedConfirmedChangeResult(
+                        change = prepared.change,
+                        message = "Набор не применён: другая операция не прошла предварительную проверку",
+                    )
+                }
+            }
+        }
+
+        return preparedChanges.map { prepared ->
+            executeSingleToolCall(
+                call = AskToolCall(
+                    name = prepared.change.applyTool,
+                    arguments = prepared.change.applyArguments,
+                ),
+                availableTool = requireNotNull(prepared.availableTool),
+            )
+        }
     }
+
+    private fun validateConfirmedChange(
+        change: ProjectChangePreview,
+        availableTool: AvailableMcpTool?,
+    ): String? {
+        if (availableTool == null) {
+            return "Инструмент применения недоступен: ${change.applyTool}"
+        }
+
+        val requestedPath = change.applyArguments.string("path")
+        val allowed = availableTool.serverName == PROJECT_FILES_SERVER &&
+            !availableTool.tool.readOnly &&
+            availableTool.tool.name in CONFIRMED_PROJECT_MUTATING_TOOLS &&
+            requestedPath == change.path
+
+        return if (allowed) {
+            null
+        } else {
+            "Подтверждённое изменение не соответствует разрешённой локальной файловой операции"
+        }
+    }
+
+    private fun ExecutedToolResult.isSuccessfulPreflight(): Boolean {
+        val response = payload ?: return false
+        val result = response["result"]?.jsonObject ?: return false
+
+        return response["ok"]
+            ?.jsonPrimitive
+            ?.booleanOrNull == true &&
+            result["valid"]
+                ?.jsonPrimitive
+                ?.booleanOrNull == true &&
+            result["validationOnly"]
+                ?.jsonPrimitive
+                ?.booleanOrNull == true
+    }
+
 
     private fun blockedConfirmedChangeResult(
         change: ProjectChangePreview,
@@ -420,11 +520,18 @@ class McpProjectToolExecutor(
         val tool: McpTool,
     )
 
+    private data class PreparedConfirmedChange(
+        val change: ProjectChangePreview,
+        val availableTool: AvailableMcpTool?,
+        val validationError: String?,
+    )
+
     private companion object {
         const val GITHUB_SERVER = "github"
         const val PROJECT_FILES_SERVER = "projectFiles"
         const val MAX_TOOL_CALLS = 8
         const val MAX_CONFIRMED_CHANGES = 8
+        const val VALIDATE_ONLY_ARGUMENT = "validateOnly"
 
         val CONFIRMED_PROJECT_MUTATING_TOOLS = setOf(
             "project_write_file",

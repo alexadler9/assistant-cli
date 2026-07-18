@@ -43,12 +43,17 @@ class AskProjectUseCase(
                 question = question,
                 availableTools = availableTools,
                 observations = loopResult.toolResults,
+                requiredPreviewCount = loopResult.requiredPreviewCount,
+                changeRequirements = loopResult.changeRequirements,
             )
             val combinedResults = loopResult.toolResults + recoveryResults
 
             loopResult = loopResult.copy(
                 toolResults = combinedResults,
-                previewReady = hasSuccessfulPreview(combinedResults),
+                previewReady = hasEnoughSuccessfulPreviews(
+                    toolResults = combinedResults,
+                    requiredPreviewCount = loopResult.requiredPreviewCount,
+                ),
             )
         }
 
@@ -64,7 +69,10 @@ class AskProjectUseCase(
         val changeProposal = buildChangeProposal(loopResult.toolResults)
 
         if (loopResult.taskIntent == TASK_INTENT_CHANGE && !loopResult.previewReady) {
-            return previewFailureResult(loopResult.toolResults)
+            return previewFailureResult(
+                toolResults = loopResult.toolResults,
+                requiredPreviewCount = loopResult.requiredPreviewCount,
+            )
         }
 
         val rawAnswer = chatGateway.chat(
@@ -201,16 +209,23 @@ class AskProjectUseCase(
 
         var relevantChunkIds = emptyList<String>()
         var taskIntent: String? = null
+        var requiredPreviewCount: Int? = null
+        var changeRequirements: List<String>? = null
         var totalToolCalls = 0
 
         repeat(MAX_AGENT_STEPS) {
-            val previewReady = hasSuccessfulPreview(observations)
+            val previewReady = hasEnoughSuccessfulPreviews(
+                toolResults = observations,
+                requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+            )
             val decision = decideToolUsage(
                 question = question,
                 searchResults = searchResults,
                 availableTools = availableTools,
                 observations = observations,
                 fixedTaskIntent = taskIntent,
+                fixedRequiredPreviewCount = requiredPreviewCount,
+                fixedChangeRequirements = changeRequirements,
                 previewReady = previewReady,
             )
 
@@ -218,6 +233,17 @@ class AskProjectUseCase(
             taskIntent = resolveTaskIntent(
                 current = taskIntent,
                 proposed = decision.taskIntent,
+            )
+            requiredPreviewCount = resolveRequiredPreviewCount(
+                current = requiredPreviewCount,
+                proposed = decision.requiredPreviewCount,
+                taskIntent = taskIntent,
+            )
+            changeRequirements = resolveChangeRequirements(
+                current = changeRequirements,
+                proposed = decision.changeRequirements,
+                question = question,
+                taskIntent = taskIntent,
             )
 
             when (decision.action) {
@@ -231,6 +257,8 @@ class AskProjectUseCase(
                         relevantChunkIds = relevantChunkIds,
                         toolResults = observations.toList(),
                         taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                        requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                        changeRequirements = changeRequirements.orEmpty(),
                         previewReady = previewReady,
                     )
                 }
@@ -245,7 +273,12 @@ class AskProjectUseCase(
                                 relevantChunkIds = relevantChunkIds,
                                 toolResults = it,
                                 taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
-                                previewReady = hasSuccessfulPreview(it),
+                                requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                                changeRequirements = changeRequirements.orEmpty(),
+                                previewReady = hasEnoughSuccessfulPreviews(
+                                    toolResults = it,
+                                    requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                                ),
                             )
                         }
                     }
@@ -263,7 +296,12 @@ class AskProjectUseCase(
                                 relevantChunkIds = relevantChunkIds,
                                 toolResults = it,
                                 taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
-                                previewReady = hasSuccessfulPreview(it),
+                                requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                                changeRequirements = changeRequirements.orEmpty(),
+                                previewReady = hasEnoughSuccessfulPreviews(
+                                    toolResults = it,
+                                    requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                                ),
                             )
                         }
                     }
@@ -278,7 +316,12 @@ class AskProjectUseCase(
                             relevantChunkIds = relevantChunkIds,
                             toolResults = it,
                             taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
-                            previewReady = hasSuccessfulPreview(it),
+                            requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                            changeRequirements = changeRequirements.orEmpty(),
+                            previewReady = hasEnoughSuccessfulPreviews(
+                                toolResults = it,
+                                requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                            ),
                         )
                     }
                 }
@@ -290,7 +333,12 @@ class AskProjectUseCase(
                 relevantChunkIds = relevantChunkIds,
                 toolResults = observations.toList(),
                 taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
-                previewReady = hasSuccessfulPreview(observations),
+                requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                changeRequirements = changeRequirements.orEmpty(),
+                previewReady = hasEnoughSuccessfulPreviews(
+                    toolResults = observations,
+                    requiredPreviewCount = requiredPreviewCount ?: DEFAULT_REQUIRED_PREVIEW_COUNT,
+                ),
             )
         } else {
             null
@@ -301,6 +349,8 @@ class AskProjectUseCase(
         question: String,
         availableTools: List<McpTool>,
         observations: List<ExecutedToolResult>,
+        requiredPreviewCount: Int,
+        changeRequirements: List<String>,
     ): List<ExecutedToolResult> {
         val previewTools = availableTools.filter { it.name in PREVIEW_TOOL_NAMES }
         if (previewTools.isEmpty() || observations.isEmpty()) {
@@ -317,63 +367,129 @@ class AskProjectUseCase(
             """.trimIndent()
         }
 
-        val rawDecision = chatGateway.chat(
-            messages = listOf(
-                ChatMessage(
-                    role = "system",
-                    content = buildChangePreviewSystemPrompt(),
+        val recoveryResults = mutableListOf<ExecutedToolResult>()
+        val executedCallKeys = mutableSetOf<String>()
+
+        repeat(MAX_PREVIEW_RECOVERY_ATTEMPTS) {
+            val allResults = observations + recoveryResults
+            if (hasEnoughSuccessfulPreviews(allResults, requiredPreviewCount)) {
+                return recoveryResults
+            }
+
+            val successfulPaths = allResults
+                .asSequence()
+                .mapNotNull(::parseChangePreview)
+                .filter { it.changed }
+                .map { it.path }
+                .distinct()
+                .toList()
+
+            val rawDecision = chatGateway.chat(
+                messages = listOf(
+                    ChatMessage(
+                        role = "system",
+                        content = buildChangePreviewSystemPrompt(
+                            requiredPreviewCount = requiredPreviewCount,
+                            changeRequirements = changeRequirements,
+                        ),
+                    ),
+                    ChatMessage(
+                        role = "user",
+                        content = """
+                            USER GOAL:
+                            $question
+
+                            COMPLETION CONTRACT:
+                            required distinct file previews: $requiredPreviewCount
+                            already prepared paths: ${successfulPaths.ifEmpty { listOf("none") }.joinToString()}
+                            explicit requirements:
+                            ${formatChangeRequirements(changeRequirements)}
+
+                            AVAILABLE PREVIEW TOOLS:
+                            $toolsText
+
+                            COMPLETED PROJECT RESEARCH:
+                            ${formatToolResults(observations, "No project research is available.")}
+
+                            PREVIOUS PREVIEW ATTEMPTS:
+                            ${formatToolResults(recoveryResults, "No previous preview attempts.")}
+                        """.trimIndent(),
+                    ),
                 ),
-                ChatMessage(
-                    role = "user",
-                    content = """
-                        USER GOAL:
-                        $question
+                maxTokens = PREVIEW_PLANNER_MAX_TOKENS,
+            )
 
-                        AVAILABLE PREVIEW TOOLS:
-                        $toolsText
+            val decision = runCatching {
+                toolDecisionParser.parse(rawDecision)
+            }.getOrElse {
+                return recoveryResults
+            }
 
-                        COMPLETED PROJECT RESEARCH:
-                        ${formatToolResults(observations, "No project research is available.")}
-                    """.trimIndent(),
-                ),
-            ),
-            maxTokens = PREVIEW_PLANNER_MAX_TOKENS,
-        )
+            val completedPaths = allResults
+                .asSequence()
+                .mapNotNull(::parseChangePreview)
+                .filter { it.changed }
+                .map { it.path }
+                .toSet()
 
-        val decision = runCatching {
-            toolDecisionParser.parse(rawDecision)
-        }.getOrElse {
-            return emptyList()
+            val previewCalls = decision.toolCalls
+                .asSequence()
+                .filter { it.name in PREVIEW_TOOL_NAMES }
+                .filter { executedCallKeys.add(toolCallKey(it)) }
+                .filter { call ->
+                    val path = call.arguments["path"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                    path == null || path !in completedPaths
+                }
+                .take(MAX_PREVIEW_TOOL_CALLS)
+                .toList()
+
+            if (previewCalls.isEmpty()) {
+                return recoveryResults
+            }
+
+            recoveryResults += toolExecutor.execute(previewCalls)
         }
 
-        val previewCalls = decision.toolCalls
-            .asSequence()
-            .filter { it.name in PREVIEW_TOOL_NAMES }
-            .distinctBy(::toolCallKey)
-            .take(MAX_PREVIEW_TOOL_CALLS)
-            .toList()
-
-        return toolExecutor.execute(previewCalls)
+        return recoveryResults
     }
 
-    private fun buildChangePreviewSystemPrompt(): String {
+    private fun buildChangePreviewSystemPrompt(
+        requiredPreviewCount: Int,
+        changeRequirements: List<String>,
+    ): String {
         return """
             Ты формируешь последний шаг изменения файлов после уже завершённого исследования проекта.
 
-            Твоя единственная задача — вызвать одну или несколько AVAILABLE PREVIEW TOOLS и подготовить реальный unified diff без записи файлов.
+            Твоя единственная задача — вызвать AVAILABLE PREVIEW TOOLS и подготовить реальный unified diff без записи файлов.
             Не возвращай текстовый совет вместо tool call.
             Не вызывай поиск или чтение: используй только COMPLETED PROJECT RESEARCH.
-            Сам выбери путь, имя и формат документа по соглашениям, найденным в проекте.
+            Выполни все явные требования пользователя, а не только удобную часть задачи.
+            Подготовь preview минимум для $requiredPreviewCount разных файлов.
+            Не создавай несколько preview одного и того же пути.
+            Если пользователь просит изменить существующий файл и создать отдельный документ, нужны оба preview.
+            Сам выбери путь, имя и формат нового документа по соглашениям, найденным в проекте.
             Для изменения существующего большого файла предпочитай точечную замену подходящего блока, а не полную перезапись всего файла.
+            Если предыдущая попытка точной замены завершилась ошибкой `Text to replace was not found`, не повторяй тот же вызов.
+            В таком случае используй preview полной записи только если COMPLETED PROJECT RESEARCH содержит полное содержимое целевого файла и `truncated=false`; сохрани весь существующий текст и внеси только требуемое изменение.
+            Не готовь повторный preview для пути, который уже указан в `already prepared paths`.
             Для нового документа используй preview создания файла.
+            Не проси согласовать очевидные детали, если разумный выбор можно сделать по проекту.
+            Не говори, что контекста недостаточно, если COMPLETED PROJECT RESEARCH позволяет подготовить обоснованное изменение.
             Не придумывай tool names. Arguments должны строго соответствовать inputSchema.
             Предлагаемое содержимое должно быть законченным, но компактным.
+
+            Явные требования задачи:
+            ${formatChangeRequirements(changeRequirements)}
 
             Верни строго JSON без markdown:
             {
               "action": "call_tools",
               "taskIntent": "change",
-              "reason": "какое изменение будет подготовлено",
+              "requiredPreviewCount": $requiredPreviewCount,
+              "changeRequirements": [],
+              "reason": "как все требования будут закрыты",
               "relevantChunkIds": [],
               "toolCalls": [
                 {
@@ -391,6 +507,8 @@ class AskProjectUseCase(
         availableTools: List<McpTool>,
         observations: List<ExecutedToolResult>,
         fixedTaskIntent: String?,
+        fixedRequiredPreviewCount: Int?,
+        fixedChangeRequirements: List<String>?,
         previewReady: Boolean,
     ): AskToolDecision {
         val rawDecision = chatGateway.chat(
@@ -407,6 +525,8 @@ class AskProjectUseCase(
                         availableTools = availableTools,
                         observations = observations,
                         fixedTaskIntent = fixedTaskIntent,
+                        fixedRequiredPreviewCount = fixedRequiredPreviewCount,
+                        fixedChangeRequirements = fixedChangeRequirements,
                         previewReady = previewReady,
                     ),
                 ),
@@ -446,6 +566,13 @@ class AskProjectUseCase(
             - taskIntent = "change", если пользователь просит создать, обновить, сгенерировать, задокументировать или иным способом изменить файл проекта.
             Если EXECUTION STATE уже содержит fixedTaskIntent, сохрани именно его на всех следующих шагах.
 
+            Для taskIntent = "change" на первом шаге также сформируй completion contract:
+            - requiredPreviewCount — минимальное число разных файлов, которые нужно изменить, чтобы закрыть все явные результаты из USER QUESTION;
+            - changeRequirements — короткий список всех явных результатов пользователя.
+            Например, если пользователь просит краткий список в README и подробный отдельный документ, requiredPreviewCount = 2 и оба результата должны попасть в changeRequirements.
+            Если пользователь просит одно изменение или не называет несколько артефактов, requiredPreviewCount = 1.
+            На следующих шагах строго сохраняй fixedRequiredPreviewCount и fixedChangeRequirements из EXECUTION STATE.
+
             Правила работы с retrieved context:
             - RETRIEVED SNAPSHOT CONTEXT содержит кандидатов, а не гарантированно релевантные источники.
             - Выбирай только chunks, которые напрямую помогают ответить на USER QUESTION.
@@ -469,7 +596,8 @@ class AskProjectUseCase(
             - Для taskIntent = "change" нельзя завершать работу только текстовым советом или содержимым документа в answer. Результатом должен быть preview diff.
             - Пока EXECUTION STATE сообщает changePreviewReady=false, действие finish для taskIntent = "change" запрещено. Вызови следующий нужный tool.
             - Не вызывай preview-capability для taskIntent = "read_only".
-            - После успешного preview изменения уже достаточно данных: верни finish.
+            - Preview считается готовым только когда закрыты все fixedChangeRequirements и подготовлено не меньше fixedRequiredPreviewCount разных файлов.
+            - После полного preview всех требований уже достаточно данных: верни finish.
             - Никогда не утверждай, что preview уже применён к проекту.
 
             Важное правило про авторитетность источников:
@@ -490,6 +618,8 @@ class AskProjectUseCase(
             {
               "action": "call_tools",
               "taskIntent": "read_only_or_change",
+              "requiredPreviewCount": 1,
+              "changeRequirements": ["каждый явный результат пользователя отдельным пунктом"],
               "reason": "зачем нужен следующий шаг",
               "relevantChunkIds": [],
               "toolCalls": [
@@ -504,6 +634,8 @@ class AskProjectUseCase(
             {
               "action": "finish",
               "taskIntent": "read_only_or_change",
+              "requiredPreviewCount": 1,
+              "changeRequirements": ["каждый явный результат пользователя отдельным пунктом"],
               "reason": "почему данных уже достаточно",
               "relevantChunkIds": ["exact_chunk_id_if_needed"],
               "toolCalls": []
@@ -513,6 +645,8 @@ class AskProjectUseCase(
             {
               "action": "no_relevant_context",
               "taskIntent": "read_only_or_change",
+              "requiredPreviewCount": 0,
+              "changeRequirements": [],
               "reason": "почему источники не позволяют ответить",
               "relevantChunkIds": [],
               "toolCalls": []
@@ -526,6 +660,8 @@ class AskProjectUseCase(
         availableTools: List<McpTool>,
         observations: List<ExecutedToolResult>,
         fixedTaskIntent: String?,
+        fixedRequiredPreviewCount: Int?,
+        fixedChangeRequirements: List<String>?,
         previewReady: Boolean,
     ): String {
         val toolsText = if (availableTools.isEmpty()) {
@@ -571,10 +707,18 @@ class AskProjectUseCase(
         )
 
         val taskIntentState = fixedTaskIntent ?: "not_selected"
+        val previewCountState = fixedRequiredPreviewCount?.toString() ?: "not_selected"
+        val requirementsState = fixedChangeRequirements
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString(separator = " | ")
+            ?: "not_selected"
 
         return """
             EXECUTION STATE:
             fixedTaskIntent: $taskIntentState
+            fixedRequiredPreviewCount: $previewCountState
+            fixedChangeRequirements: $requirementsState
+            successfulDistinctPreviewCount: ${successfulPreviewCount(observations)}
             changePreviewReady: $previewReady
 
             USER QUESTION:
@@ -610,7 +754,9 @@ class AskProjectUseCase(
             Если данных недостаточно, честно скажи, чего не хватает.
             Для точного текущего состояния считай MCP TOOL RESULTS более авторитетными, чем snapshot context.
 
-            Если MCP TOOL RESULTS содержат preview изменения файла:
+            Если MCP TOOL RESULTS содержат один или несколько успешных preview изменения файла:
+            - не говори, что релевантного контекста недостаточно: успешные preview уже являются подготовленным результатом;
+            - проверь, что краткое описание охватывает все предложенные файлы, а не только один из них;
             - это только предложение, файл ещё не изменён;
             - кратко объясни, что предлагается изменить и почему выбран такой путь/формат;
             - явно скажи, что изменения не применены;
@@ -778,7 +924,7 @@ class AskProjectUseCase(
         val changes = toolResults
             .mapNotNull(::parseChangePreview)
             .filter { it.changed }
-            .distinctBy { it.operationId }
+            .distinctBy { it.path }
 
         return changes
             .takeIf { it.isNotEmpty() }
@@ -904,16 +1050,69 @@ class AskProjectUseCase(
         }
     }
 
-    private fun hasSuccessfulPreview(
+    private fun hasEnoughSuccessfulPreviews(
         toolResults: List<ExecutedToolResult>,
+        requiredPreviewCount: Int,
     ): Boolean {
-        return toolResults.any { result ->
-            result.toolName in PREVIEW_TOOL_NAMES &&
-                result.payload
-                    ?.get("ok")
-                    ?.jsonPrimitive
-                    ?.booleanOrNull == true
+        return successfulPreviewCount(toolResults) >= requiredPreviewCount.coerceAtLeast(1)
+    }
+
+    private fun successfulPreviewCount(
+        toolResults: List<ExecutedToolResult>,
+    ): Int {
+        return toolResults
+            .asSequence()
+            .mapNotNull(::parseChangePreview)
+            .filter { it.changed }
+            .map { it.path }
+            .distinct()
+            .count()
+    }
+
+    private fun resolveRequiredPreviewCount(
+        current: Int?,
+        proposed: Int,
+        taskIntent: String?,
+    ): Int {
+        if (current != null) {
+            return current
         }
+
+        if (taskIntent != TASK_INTENT_CHANGE) {
+            return DEFAULT_REQUIRED_PREVIEW_COUNT
+        }
+
+        return proposed.coerceIn(1, MAX_PREVIEW_TOOL_CALLS)
+    }
+
+    private fun resolveChangeRequirements(
+        current: List<String>?,
+        proposed: List<String>,
+        question: String,
+        taskIntent: String?,
+    ): List<String> {
+        if (current != null) {
+            return current
+        }
+
+        if (taskIntent != TASK_INTENT_CHANGE) {
+            return emptyList()
+        }
+
+        return proposed
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_CHANGE_REQUIREMENTS)
+            .ifEmpty { listOf(question.trim()) }
+    }
+
+    private fun formatChangeRequirements(requirements: List<String>): String {
+        return requirements
+            .takeIf { it.isNotEmpty() }
+            ?.mapIndexed { index, requirement -> "${index + 1}. $requirement" }
+            ?.joinToString(separator = "\n")
+            ?: "1. Выполнить пользовательскую цель целиком."
     }
 
     private fun toolCallKey(call: AskToolCall): String {
@@ -922,6 +1121,7 @@ class AskProjectUseCase(
 
     private fun previewFailureResult(
         toolResults: List<ExecutedToolResult>,
+        requiredPreviewCount: Int,
     ): AskProjectResult {
         val failureMessage = toolResults
             .asReversed()
@@ -937,8 +1137,14 @@ class AskProjectUseCase(
                     ?: result.content.takeIf { it.startsWith("Tool call failed:") }
             }
 
+        val preparedCount = successfulPreviewCount(toolResults)
+
         val answer = buildString {
-            append("Не удалось подготовить безопасный preview изменения. Файлы проекта не изменены.")
+            append("Не удалось подготовить полный безопасный preview: подготовлено файлов ")
+            append(preparedCount)
+            append(" из требуемых ")
+            append(requiredPreviewCount)
+            append(". Файлы проекта не изменены.")
             if (!failureMessage.isNullOrBlank()) {
                 append(" Причина: ")
                 append(failureMessage)
@@ -962,6 +1168,8 @@ class AskProjectUseCase(
         val relevantChunkIds: List<String>,
         val toolResults: List<ExecutedToolResult>,
         val taskIntent: String,
+        val requiredPreviewCount: Int,
+        val changeRequirements: List<String>,
         val previewReady: Boolean,
     )
 
@@ -983,7 +1191,10 @@ class AskProjectUseCase(
 
         const val MAX_AGENT_STEPS = 8
         const val MAX_TOTAL_TOOL_CALLS = 12
-        const val MAX_PREVIEW_TOOL_CALLS = 2
+        const val DEFAULT_REQUIRED_PREVIEW_COUNT = 1
+        const val MAX_PREVIEW_TOOL_CALLS = 8
+        const val MAX_PREVIEW_RECOVERY_ATTEMPTS = 3
+        const val MAX_CHANGE_REQUIREMENTS = 8
         const val MAX_RAG_PREVIEW_CHUNKS = 5
         const val MAX_RAG_PREVIEW_CHARS = 700
         const val MAX_TOOL_RESULT_CHARS = 20_000
