@@ -45,6 +45,8 @@ data class ProjectChangePreview(
 @Serializable
 data class AskToolDecision(
     val action: String = "no_relevant_context",
+    val goalType: String = "answer",
+    val taskIntent: String = "read_only",
     val reason: String? = null,
     val relevantChunkIds: List<String> = emptyList(),
     val toolCalls: List<AskToolCall> = emptyList(),

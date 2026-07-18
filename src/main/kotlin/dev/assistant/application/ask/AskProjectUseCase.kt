@@ -32,11 +32,25 @@ class AskProjectUseCase(
             )
         }
 
-        val loopResult = runReadOnlyAgentLoop(
+        var loopResult = runReadOnlyAgentLoop(
             question = question,
             searchResults = searchResults,
             availableTools = availableTools,
         ) ?: return noRelevantContextResult()
+
+        if (loopResult.taskIntent == TASK_INTENT_CHANGE && !loopResult.previewReady) {
+            val recoveryResults = prepareChangePreview(
+                question = question,
+                availableTools = availableTools,
+                observations = loopResult.toolResults,
+            )
+            val combinedResults = loopResult.toolResults + recoveryResults
+
+            loopResult = loopResult.copy(
+                toolResults = combinedResults,
+                previewReady = hasSuccessfulPreview(combinedResults),
+            )
+        }
 
         val relevantSearchResults = selectRelevantSearchResults(
             searchResults = searchResults,
@@ -48,6 +62,10 @@ class AskProjectUseCase(
         }
 
         val changeProposal = buildChangeProposal(loopResult.toolResults)
+
+        if (loopResult.taskIntent == TASK_INTENT_CHANGE && !loopResult.previewReady) {
+            return previewFailureResult(loopResult.toolResults)
+        }
 
         val rawAnswer = chatGateway.chat(
             messages = listOf(
@@ -100,24 +118,38 @@ class AskProjectUseCase(
         val allowedToolNames = availableTools.mapTo(mutableSetOf()) { it.name }
 
         var relevantChunkIds = emptyList<String>()
+        var taskIntent: String? = null
         var totalToolCalls = 0
 
         repeat(MAX_AGENT_STEPS) {
+            val previewReady = hasSuccessfulPreview(observations)
             val decision = decideToolUsage(
                 question = question,
                 searchResults = searchResults,
                 availableTools = availableTools,
                 observations = observations,
+                fixedTaskIntent = taskIntent,
+                previewReady = previewReady,
             )
 
             relevantChunkIds = decision.relevantChunkIds
+            taskIntent = resolveTaskIntent(
+                current = taskIntent,
+                proposed = decision.taskIntent,
+            )
 
             when (decision.action) {
                 ACTION_FINISH,
                 ACTION_ANSWER_WITH_CONTEXT -> {
+                    if (taskIntent == TASK_INTENT_CHANGE && !previewReady) {
+                        return@repeat
+                    }
+
                     return AgentLoopResult(
                         relevantChunkIds = relevantChunkIds,
                         toolResults = observations.toList(),
+                        taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                        previewReady = previewReady,
                     )
                 }
 
@@ -130,6 +162,8 @@ class AskProjectUseCase(
                             AgentLoopResult(
                                 relevantChunkIds = relevantChunkIds,
                                 toolResults = it,
+                                taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                                previewReady = hasSuccessfulPreview(it),
                             )
                         }
                     }
@@ -146,6 +180,8 @@ class AskProjectUseCase(
                             AgentLoopResult(
                                 relevantChunkIds = relevantChunkIds,
                                 toolResults = it,
+                                taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                                previewReady = hasSuccessfulPreview(it),
                             )
                         }
                     }
@@ -159,6 +195,8 @@ class AskProjectUseCase(
                         AgentLoopResult(
                             relevantChunkIds = relevantChunkIds,
                             toolResults = it,
+                            taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                            previewReady = hasSuccessfulPreview(it),
                         )
                     }
                 }
@@ -169,10 +207,100 @@ class AskProjectUseCase(
             AgentLoopResult(
                 relevantChunkIds = relevantChunkIds,
                 toolResults = observations.toList(),
+                taskIntent = taskIntent ?: TASK_INTENT_READ_ONLY,
+                previewReady = hasSuccessfulPreview(observations),
             )
         } else {
             null
         }
+    }
+
+    private fun prepareChangePreview(
+        question: String,
+        availableTools: List<McpTool>,
+        observations: List<ExecutedToolResult>,
+    ): List<ExecutedToolResult> {
+        val previewTools = availableTools.filter { it.name in PREVIEW_TOOL_NAMES }
+        if (previewTools.isEmpty() || observations.isEmpty()) {
+            return emptyList()
+        }
+
+        val toolsText = previewTools.joinToString(separator = "\n\n") { tool ->
+            """
+            TOOL
+            name: ${tool.name}
+            description: ${tool.description ?: "no description"}
+            inputSchema:
+            ${tool.inputSchema ?: "{}"}
+            """.trimIndent()
+        }
+
+        val rawDecision = chatGateway.chat(
+            messages = listOf(
+                ChatMessage(
+                    role = "system",
+                    content = buildChangePreviewSystemPrompt(),
+                ),
+                ChatMessage(
+                    role = "user",
+                    content = """
+                        USER GOAL:
+                        $question
+
+                        AVAILABLE PREVIEW TOOLS:
+                        $toolsText
+
+                        COMPLETED PROJECT RESEARCH:
+                        ${formatToolResults(observations, "No project research is available.")}
+                    """.trimIndent(),
+                ),
+            ),
+            maxTokens = PREVIEW_PLANNER_MAX_TOKENS,
+        )
+
+        val decision = runCatching {
+            toolDecisionParser.parse(rawDecision)
+        }.getOrElse {
+            return emptyList()
+        }
+
+        val previewCalls = decision.toolCalls
+            .asSequence()
+            .filter { it.name in PREVIEW_TOOL_NAMES }
+            .distinctBy(::toolCallKey)
+            .take(MAX_PREVIEW_TOOL_CALLS)
+            .toList()
+
+        return toolExecutor.execute(previewCalls)
+    }
+
+    private fun buildChangePreviewSystemPrompt(): String {
+        return """
+            Ты формируешь последний шаг изменения файлов после уже завершённого исследования проекта.
+
+            Твоя единственная задача — вызвать одну или несколько AVAILABLE PREVIEW TOOLS и подготовить реальный unified diff без записи файлов.
+            Не возвращай текстовый совет вместо tool call.
+            Не вызывай поиск или чтение: используй только COMPLETED PROJECT RESEARCH.
+            Сам выбери путь, имя и формат документа по соглашениям, найденным в проекте.
+            Для изменения существующего большого файла предпочитай точечную замену подходящего блока, а не полную перезапись всего файла.
+            Для нового документа используй preview создания файла.
+            Не придумывай tool names. Arguments должны строго соответствовать inputSchema.
+            Предлагаемое содержимое должно быть законченным, но компактным.
+
+            Верни строго JSON без markdown:
+            {
+              "action": "call_tools",
+              "taskIntent": "change",
+              "reason": "какое изменение будет подготовлено",
+              "relevantChunkIds": [],
+              "toolCalls": [
+                {
+                  "name": "preview_tool_name",
+                  "arguments": {}
+                }
+              ]
+            }
+        """.trimIndent()
     }
 
     private fun decideToolUsage(
@@ -180,6 +308,8 @@ class AskProjectUseCase(
         searchResults: List<RagSearchResult>,
         availableTools: List<McpTool>,
         observations: List<ExecutedToolResult>,
+        fixedTaskIntent: String?,
+        previewReady: Boolean,
     ): AskToolDecision {
         val rawDecision = chatGateway.chat(
             messages = listOf(
@@ -194,8 +324,10 @@ class AskProjectUseCase(
                         searchResults = searchResults,
                         availableTools = availableTools,
                         observations = observations,
+                        fixedTaskIntent = fixedTaskIntent,
+                        previewReady = previewReady,
                     ),
-                ),
+                )
             ),
             maxTokens = PLANNER_MAX_TOKENS,
         )
@@ -227,6 +359,11 @@ class AskProjectUseCase(
             - finish: данных уже достаточно, можно переходить к финальному ответу;
             - no_relevant_context: ни контекст, ни tools не позволяют обоснованно ответить.
 
+            На первом шаге также классифицируй цель пользователя:
+            - taskIntent = "read_only", если пользователь просит найти, объяснить, проверить или проанализировать;
+            - taskIntent = "change", если пользователь просит создать, обновить, сгенерировать, задокументировать или иным способом изменить файл проекта.
+            Если EXECUTION STATE уже содержит fixedTaskIntent, сохрани именно его на всех следующих шагах.
+
             Правила работы с retrieved context:
             - RETRIEVED SNAPSHOT CONTEXT содержит кандидатов, а не гарантированно релевантные источники.
             - Выбирай только chunks, которые напрямую помогают ответить на USER QUESTION.
@@ -246,8 +383,10 @@ class AskProjectUseCase(
             - Если observation содержит truncated=true, не утверждай, что результат полный: сузь область поиска или явно сообщи о лимите.
             - Если observations уже достаточны, верни finish.
             - Реальные tools записи недоступны в этом цикле и не должны вызываться.
-            - Если пользователь просит создать или изменить файл, сначала исследуй связанные файлы, затем используй доступную preview-capability, которая явно готовит diff без записи.
-            - Не вызывай preview-capability для обычных вопросов, анализа или точного поиска.
+            - Если taskIntent = "change", сначала исследуй связанные файлы, затем используй доступную preview-capability, которая явно готовит diff без записи.
+            - Для taskIntent = "change" нельзя завершать работу только текстовым советом или содержимым документа в answer. Результатом должен быть preview diff.
+            - Пока EXECUTION STATE сообщает changePreviewReady=false, действие finish для taskIntent = "change" запрещено. Вызови следующий нужный tool.
+            - Не вызывай preview-capability для taskIntent = "read_only".
             - После успешного preview изменения уже достаточно данных: верни finish.
             - Никогда не утверждай, что preview уже применён к проекту.
 
@@ -268,6 +407,7 @@ class AskProjectUseCase(
             Вызов tools:
             {
               "action": "call_tools",
+              "taskIntent": "read_only_or_change",
               "reason": "зачем нужен следующий шаг",
               "relevantChunkIds": [],
               "toolCalls": [
@@ -281,6 +421,7 @@ class AskProjectUseCase(
             Завершение исследования:
             {
               "action": "finish",
+              "taskIntent": "read_only_or_change",
               "reason": "почему данных уже достаточно",
               "relevantChunkIds": ["exact_chunk_id_if_needed"],
               "toolCalls": []
@@ -289,6 +430,7 @@ class AskProjectUseCase(
             Нет релевантного контекста:
             {
               "action": "no_relevant_context",
+              "taskIntent": "read_only_or_change",
               "reason": "почему источники не позволяют ответить",
               "relevantChunkIds": [],
               "toolCalls": []
@@ -301,6 +443,8 @@ class AskProjectUseCase(
         searchResults: List<RagSearchResult>,
         availableTools: List<McpTool>,
         observations: List<ExecutedToolResult>,
+        fixedTaskIntent: String?,
+        previewReady: Boolean,
     ): String {
         val toolsText = if (availableTools.isEmpty()) {
             "No available safe MCP tools."
@@ -344,7 +488,13 @@ class AskProjectUseCase(
             emptyText = "No tools have been called yet.",
         )
 
+        val taskIntentState = fixedTaskIntent ?: "not_selected"
+
         return """
+            EXECUTION STATE:
+            fixedTaskIntent: $taskIntentState
+            changePreviewReady: $previewReady
+
             USER QUESTION:
             $question
 
@@ -635,8 +785,65 @@ class AskProjectUseCase(
         }
     }
 
+    private fun resolveTaskIntent(
+        current: String?,
+        proposed: String,
+    ): String {
+        if (current != null) {
+            return current
+        }
+
+        return when (proposed) {
+            TASK_INTENT_CHANGE -> TASK_INTENT_CHANGE
+            else -> TASK_INTENT_READ_ONLY
+        }
+    }
+
+    private fun hasSuccessfulPreview(
+        toolResults: List<ExecutedToolResult>,
+    ): Boolean {
+        return toolResults.any { result ->
+            result.toolName in PREVIEW_TOOL_NAMES &&
+                    result.payload
+                        ?.get("ok")
+                        ?.jsonPrimitive
+                        ?.booleanOrNull == true
+        }
+    }
+
     private fun toolCallKey(call: AskToolCall): String {
         return "${call.name}:${call.arguments}"
+    }
+
+    private fun previewFailureResult(
+        toolResults: List<ExecutedToolResult>,
+    ): AskProjectResult {
+        val failureMessage = toolResults
+            .asReversed()
+            .firstNotNullOfOrNull { result ->
+                if (result.toolName !in PREVIEW_TOOL_NAMES) {
+                    return@firstNotNullOfOrNull null
+                }
+
+                result.payload
+                    ?.get("message")
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?: result.content.takeIf { it.startsWith("Tool call failed:") }
+            }
+
+        val answer = buildString {
+            append("Не удалось подготовить безопасный preview изменения. Файлы проекта не изменены.")
+            if (!failureMessage.isNullOrBlank()) {
+                append(" Причина: ")
+                append(failureMessage)
+            }
+        }
+
+        return AskProjectResult(
+            answer = answer,
+            sources = emptyList(),
+        )
     }
 
     private fun noRelevantContextResult(): AskProjectResult {
@@ -649,6 +856,8 @@ class AskProjectUseCase(
     private data class AgentLoopResult(
         val relevantChunkIds: List<String>,
         val toolResults: List<ExecutedToolResult>,
+        val taskIntent: String,
+        val previewReady: Boolean,
     )
 
     private companion object {
@@ -657,11 +866,16 @@ class AskProjectUseCase(
         const val ACTION_ANSWER_WITH_CONTEXT = "answer_with_context"
         const val ACTION_NO_RELEVANT_CONTEXT = "no_relevant_context"
 
+        const val TASK_INTENT_READ_ONLY = "read_only"
+        const val TASK_INTENT_CHANGE = "change"
+
         const val PLANNER_MAX_TOKENS = 6_000
+        const val PREVIEW_PLANNER_MAX_TOKENS = 7_000
         const val ANSWER_MAX_TOKENS = 2_400
 
-        const val MAX_AGENT_STEPS = 6
-        const val MAX_TOTAL_TOOL_CALLS = 8
+        const val MAX_AGENT_STEPS = 8
+        const val MAX_TOTAL_TOOL_CALLS = 12
+        const val MAX_PREVIEW_TOOL_CALLS = 2
         const val MAX_RAG_PREVIEW_CHUNKS = 5
         const val MAX_RAG_PREVIEW_CHARS = 700
         const val MAX_TOOL_RESULT_CHARS = 20_000
